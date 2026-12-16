@@ -1,0 +1,98 @@
+#pragma once
+
+#include <string>
+#include <vector>
+
+struct Type {
+    bool is_tuple = false;
+    std::string name;
+    std::vector<Type> params; // generic args (<Vertex>) or tuple elements ((vec4, vec3))
+};
+
+struct Field {
+    std::string name;
+    Type type;
+    int line = 0;
+};
+
+enum class ExprKind {
+    IntLit,
+    FloatLit,
+    StringLit,
+    Ident,
+    UnaryMinus,
+    FieldAccess,
+    Call,
+    StaticCall,
+    Tuple,
+    Array,
+    StructLit,
+};
+
+struct Expr {
+    ExprKind kind = ExprKind::Ident;
+    std::string text;                   // literal text, ident, field name, callee, or struct name
+    Type type;                          // receiver type for StaticCall (e.g. Buffer<Vertex>)
+    std::vector<std::string> field_names; // field names for StructLit
+    std::vector<Expr> args;             // child exprs (operand, base, call args, tuple/array elems, struct values)
+    int line = 0;
+};
+
+enum class StmtKind {
+    Return,
+    Let,
+    Assign,
+    Draw,
+    Expr,
+};
+
+struct Stmt {
+    StmtKind kind = StmtKind::Expr;
+    std::string name;        // var name (Let/Assign) or pipeline name (Draw)
+    bool has_type = false;
+    Type type;               // optional type for Let
+    bool has_expr = false;
+    Expr expr;               // value for Return/Let/Assign/Expr
+    std::vector<Expr> args;  // arguments for Draw
+    int line = 0;
+};
+
+struct StructDecl {
+    std::string name;
+    std::vector<Field> fields;
+    int line = 0;
+};
+
+struct FnDecl {
+    std::string name;
+    std::vector<Field> params;
+    bool has_return_type = false;
+    Type return_type;
+    std::vector<Stmt> body;
+    int line = 0;
+};
+
+struct PipelineDecl {
+    std::string name;
+    std::vector<Field> inputs;
+    std::vector<FnDecl> stages;
+    int line = 0;
+};
+
+struct GlobalDecl {
+    std::string name;
+    bool has_type = false;
+    Type type;
+    bool has_init = false;
+    Expr init;
+    int line = 0;
+};
+
+struct Program {
+    std::vector<StructDecl> structs;
+    std::vector<PipelineDecl> pipelines;
+    std::vector<GlobalDecl> globals;
+    std::vector<FnDecl> functions;
+};
+
+void print_ast(const Program& prog);

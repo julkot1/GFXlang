@@ -19,6 +19,8 @@ endif()
 add_executable(gfxc
     src/main.cpp
     src/tokenizer.cpp
+    src/ast.cpp
+    src/parser.cpp
 )
 
 target_include_directories(gfxc PRIVATE

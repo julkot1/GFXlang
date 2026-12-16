@@ -14,7 +14,7 @@ enum class TokenKind {
     FloatLit,
     StringLit,
 
-    // Keywords (MVP)
+    // Keywords 
     KwStruct,
     KwPipeline,
     KwInput,

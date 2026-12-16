@@ -10,7 +10,7 @@ pipeline LitCube {
 
     // Vertex Shader Stage
     fn vertex -> (vec4, vec3) {
-        return (vec4(v.posm, 1.0), v.col);
+        return (vec4(v.pos, 1.0), v.col);
     }
 
     // Fragment Shader Stage

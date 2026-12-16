@@ -1,5 +1,8 @@
+#include "ast.h"
+#include "parser.h"
 #include "tokenizer.h"
 
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -18,23 +21,47 @@ static bool read_file(const char* path, std::string& out) {
 }
 
 int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::cerr << "Usage: gfxc <file.gfx>\n";
+    bool dump_tokens = false;
+    const char* input_path = nullptr;
+
+    for (int i = 1; i < argc; i++) {
+        if (std::strcmp(argv[i], "--tokens") == 0) {
+            dump_tokens = true;
+        } else {
+            input_path = argv[i];
+        }
+    }
+
+    if (!input_path) {
+        std::cerr << "Usage: gfxc [--tokens] <file.gfx>\n";
         return 1;
     }
 
     std::string source;
-    if (!read_file(argv[1], source)) {
-        std::cerr << "Error: cannot open file '" << argv[1] << "'\n";
+    if (!read_file(input_path, source)) {
+        std::cerr << "Error: cannot open file '" << input_path << "'\n";
         return 1;
     }
 
     std::vector<Token> tokens = tokenize(source);
-    for (const Token& tok : tokens) {
-        std::cout << tok.line << ":" << tok.col << "\t"
-                  << token_kind_name(tok.kind) << "\t"
-                  << tok.text << "\n";
+    if (dump_tokens) {
+        for (const Token& tok : tokens) {
+            std::cout << tok.line << ":" << tok.col << "\t"
+                      << token_kind_name(tok.kind) << "\t"
+                      << tok.text << "\n";
+        }
+        return 0;
     }
 
+    Program program;
+    std::vector<std::string> errors;
+    if (!parse(tokens, program, errors)) {
+        for (const std::string& err : errors) {
+            std::cerr << "Parse error: " << err << "\n";
+        }
+        return 1;
+    }
+
+    print_ast(program);
     return 0;
 }
