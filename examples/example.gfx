@@ -1,0 +1,39 @@
+struct Vertex {
+    pos: vec3,
+    col: vec3,
+}
+
+
+pipeline LitCube {
+
+    input v: Vertex;
+
+    // Vertex Shader Stage
+    fn vertex -> (vec4, vec3) {
+        return (vec4(v.posm, 1.0), v.col);
+    }
+
+    // Fragment Shader Stage
+    fn fragment(col: vec3,) -> vec4 {
+
+        return vec4(col, 1.0);
+    }
+}
+let cube_mesh : Buffer<Vertex>;
+
+fn init() {
+    window(1280, 720, "GFXlang ");
+
+    // GPU Resource Allocation
+    cube_mesh = Buffer<Vertex>::from([
+        Vertex { pos: vec3(-0.5, -0.5,  0.5), col: vec3(0.0, 0.0, 1.0) },
+        Vertex { pos: vec3( 0.5, -0.5,  0.5), col: vec3(0.0, 0.0, 1.0) },
+        Vertex { pos: vec3( 0.5,  0.5,  0.5), col: vec3(0.0, 0.0, 1.0) },
+    ]);
+}
+
+fn loop(dt: float) {
+    clear(vec4(0.08, 0.09, 0.11, 1.0));
+
+    draw LitCube(cube_mesh, globals, crate_tex);
+}

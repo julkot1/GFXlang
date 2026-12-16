@@ -1,0 +1,192 @@
+#include "tokenizer.h"
+
+#include <cctype>
+#include <unordered_map>
+
+static const std::unordered_map<std::string, TokenKind> kKeywords = {
+    {"struct", TokenKind::KwStruct},
+    {"pipeline", TokenKind::KwPipeline},
+    {"input", TokenKind::KwInput},
+    {"fn", TokenKind::KwFn},
+    {"return", TokenKind::KwReturn},
+    {"let", TokenKind::KwLet},
+    {"draw", TokenKind::KwDraw},
+};
+
+struct Lexer {
+    const std::string& src;
+    size_t pos = 0;
+    int line = 1;
+    int col = 1;
+};
+
+const char* token_kind_name(TokenKind kind) {
+    switch (kind) {
+        case TokenKind::Eof:        return "Eof";
+        case TokenKind::Unknown:    return "Unknown";
+        case TokenKind::Ident:      return "Ident";
+        case TokenKind::IntLit:     return "IntLit";
+        case TokenKind::FloatLit:   return "FloatLit";
+        case TokenKind::StringLit:  return "StringLit";
+        case TokenKind::KwStruct:   return "KwStruct";
+        case TokenKind::KwPipeline: return "KwPipeline";
+        case TokenKind::KwInput:    return "KwInput";
+        case TokenKind::KwFn:       return "KwFn";
+        case TokenKind::KwReturn:   return "KwReturn";
+        case TokenKind::KwLet:      return "KwLet";
+        case TokenKind::KwDraw:     return "KwDraw";
+        case TokenKind::LBrace:     return "LBrace";
+        case TokenKind::RBrace:     return "RBrace";
+        case TokenKind::LParen:     return "LParen";
+        case TokenKind::RParen:     return "RParen";
+        case TokenKind::LBracket:   return "LBracket";
+        case TokenKind::RBracket:   return "RBracket";
+        case TokenKind::LAngle:     return "LAngle";
+        case TokenKind::RAngle:     return "RAngle";
+        case TokenKind::Colon:      return "Colon";
+        case TokenKind::Comma:      return "Comma";
+        case TokenKind::Semicolon:  return "Semicolon";
+        case TokenKind::Dot:        return "Dot";
+        case TokenKind::Eq:         return "Eq";
+        case TokenKind::Minus:      return "Minus";
+        case TokenKind::Arrow:      return "Arrow";
+        case TokenKind::ColonColon: return "ColonColon";
+    }
+    return "Unknown";
+}
+
+static bool is_ident_start(char c) {
+    return std::isalpha(static_cast<unsigned char>(c)) || c == '_';
+}
+
+static bool is_ident_char(char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+}
+
+static bool is_digit(char c) {
+    return std::isdigit(static_cast<unsigned char>(c)) != 0;
+}
+
+static bool at_end(const Lexer& lex) {
+    return lex.pos >= lex.src.size();
+}
+
+static char peek(const Lexer& lex) {
+    return at_end(lex) ? '\0' : lex.src[lex.pos];
+}
+
+static char peek_next(const Lexer& lex) {
+    return (lex.pos + 1 < lex.src.size()) ? lex.src[lex.pos + 1] : '\0';
+}
+
+static char advance(Lexer& lex) {
+    char c = lex.src[lex.pos++];
+    if (c == '\n') {
+        lex.line++;
+        lex.col = 1;
+    } else {
+        lex.col++;
+    }
+    return c;
+}
+
+static void skip_ignored(Lexer& lex) {
+    while (!at_end(lex)) {
+        char c = peek(lex);
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+            advance(lex);
+        } else if (c == '/' && peek_next(lex) == '/') {
+            while (!at_end(lex) && peek(lex) != '\n') advance(lex);
+        } else {
+            break;
+        }
+    }
+}
+
+static Token read_ident(Lexer& lex, int start_line, int start_col) {
+    size_t start = lex.pos;
+    while (!at_end(lex) && is_ident_char(peek(lex))) advance(lex);
+    std::string word = lex.src.substr(start, lex.pos - start);
+    auto it = kKeywords.find(word);
+    TokenKind kind = (it != kKeywords.end()) ? it->second : TokenKind::Ident;
+    return {kind, word, start_line, start_col};
+}
+
+static Token read_number(Lexer& lex, int start_line, int start_col) {
+    size_t start = lex.pos;
+    bool is_float = false;
+    while (!at_end(lex) && is_digit(peek(lex))) advance(lex);
+    if (peek(lex) == '.' && is_digit(peek_next(lex))) {
+        is_float = true;
+        advance(lex);
+        while (!at_end(lex) && is_digit(peek(lex))) advance(lex);
+    }
+    TokenKind kind = is_float ? TokenKind::FloatLit : TokenKind::IntLit;
+    return {kind, lex.src.substr(start, lex.pos - start), start_line, start_col};
+}
+
+static Token read_string(Lexer& lex, int start_line, int start_col) {
+    advance(lex); // opening '"'
+    std::string val;
+    while (!at_end(lex) && peek(lex) != '"' && peek(lex) != '\n') {
+        if (peek(lex) == '\\' && peek_next(lex) != '\0' && peek_next(lex) != '\n') {
+            advance(lex);
+        }
+        val.push_back(advance(lex));
+    }
+    if (peek(lex) == '"') {
+        advance(lex);
+        return {TokenKind::StringLit, val, start_line, start_col};
+    }
+    return {TokenKind::Unknown, val, start_line, start_col};
+}
+
+static Token read_symbol(Lexer& lex, int start_line, int start_col) {
+    char c = advance(lex);
+    if (c == '-' && peek(lex) == '>') { advance(lex); return {TokenKind::Arrow, "->", start_line, start_col}; }
+    if (c == ':' && peek(lex) == ':') { advance(lex); return {TokenKind::ColonColon, "::", start_line, start_col}; }
+
+    TokenKind kind = TokenKind::Unknown;
+    switch (c) {
+        case '{': kind = TokenKind::LBrace;    break;
+        case '}': kind = TokenKind::RBrace;    break;
+        case '(': kind = TokenKind::LParen;    break;
+        case ')': kind = TokenKind::RParen;    break;
+        case '[': kind = TokenKind::LBracket;  break;
+        case ']': kind = TokenKind::RBracket;  break;
+        case '<': kind = TokenKind::LAngle;    break;
+        case '>': kind = TokenKind::RAngle;    break;
+        case ':': kind = TokenKind::Colon;     break;
+        case ',': kind = TokenKind::Comma;     break;
+        case ';': kind = TokenKind::Semicolon; break;
+        case '.': kind = TokenKind::Dot;       break;
+        case '=': kind = TokenKind::Eq;        break;
+        case '-': kind = TokenKind::Minus;     break;
+        default:  kind = TokenKind::Unknown;   break;
+    }
+    return {kind, std::string(1, c), start_line, start_col};
+}
+
+static Token next_token(Lexer& lex) {
+    skip_ignored(lex);
+    int start_line = lex.line;
+    int start_col = lex.col;
+    if (at_end(lex)) return {TokenKind::Eof, "", start_line, start_col};
+
+    char c = peek(lex);
+    if (is_ident_start(c)) return read_ident(lex, start_line, start_col);
+    if (is_digit(c))       return read_number(lex, start_line, start_col);
+    if (c == '"')          return read_string(lex, start_line, start_col);
+    return read_symbol(lex, start_line, start_col);
+}
+
+std::vector<Token> tokenize(const std::string& src) {
+    Lexer lex{src};
+    std::vector<Token> tokens;
+    while (true) {
+        Token tok = next_token(lex);
+        tokens.push_back(tok);
+        if (tok.kind == TokenKind::Eof) break;
+    }
+    return tokens;
+}
