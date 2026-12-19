@@ -71,6 +71,14 @@ static void print_expr(const Expr& e, int indent) {
             std::cout << "StaticCall(" << format_type(e.type) << "::" << e.text << ")\n";
             for (const Expr& arg : e.args) print_expr(arg, indent + 1);
             break;
+        case ExprKind::Cast:
+            std::cout << "Cast<" << format_type(e.type) << ">\n";
+            if (!e.args.empty()) print_expr(e.args[0], indent + 1);
+            break;
+        case ExprKind::Bitcast:
+            std::cout << "Bitcast<" << format_type(e.type) << ">\n";
+            if (!e.args.empty()) print_expr(e.args[0], indent + 1);
+            break;
         case ExprKind::Tuple:
             std::cout << "Tuple\n";
             for (const Expr& elem : e.args) print_expr(elem, indent + 1);

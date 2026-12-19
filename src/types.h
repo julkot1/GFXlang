@@ -58,6 +58,8 @@ constexpr const char* KW_OR       = "or";
 constexpr const char* KW_FOR      = "for";
 constexpr const char* KW_EXTERN   = "extern";
 constexpr const char* KW_IMPORT   = "@import";
+constexpr const char* KW_CAST     = "cast";
+constexpr const char* KW_BITCAST  = "bitcast";
 
 // Pipeline stage names
 constexpr const char* STAGE_VERTEX   = "vertex";

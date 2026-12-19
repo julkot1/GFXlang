@@ -329,12 +329,31 @@ static Expr parse_array(Parser& p) {
     return arr;
 }
 
+static Expr parse_cast(Parser& p, ExprKind kind) {
+    Token kw = advance(p);
+    expect(p, TokenKind::Lt, "'<'");
+    Type target = parse_type(p);
+    expect(p, TokenKind::Gt, "'>'");
+    expect(p, TokenKind::LParen, "'('");
+    Expr val = parse_expr(p);
+    expect(p, TokenKind::RParen, "')'");
+
+    Expr e;
+    e.kind = kind;
+    e.type = target;
+    e.args.push_back(val);
+    e.line = kw.line;
+    return e;
+}
+
 static Expr parse_primary(Parser& p) {
     switch (peek(p).kind) {
         case TokenKind::IntLit:    return parse_literal(p, ExprKind::IntLit);
         case TokenKind::FloatLit:  return parse_literal(p, ExprKind::FloatLit);
         case TokenKind::StringLit: return parse_literal(p, ExprKind::StringLit);
         case TokenKind::Ident:     return parse_ident_expr(p);
+        case TokenKind::KwCast:    return parse_cast(p, ExprKind::Cast);
+        case TokenKind::KwBitcast: return parse_cast(p, ExprKind::Bitcast);
         case TokenKind::LParen:    return parse_paren_or_tuple(p);
         case TokenKind::LBracket:  return parse_array(p);
         default:

@@ -19,6 +19,8 @@ static const std::unordered_map<std::string, TokenKind> kKeywords = {
     {KW_FOR, TokenKind::kwFor},
     {KW_EXTERN, TokenKind::kwExtern},
     {KW_IMPORT, TokenKind::kwImport},
+    {KW_CAST, TokenKind::KwCast},
+    {KW_BITCAST, TokenKind::KwBitcast},
 };
 
 struct Lexer {
@@ -75,6 +77,8 @@ const char* token_kind_name(TokenKind kind) {
         case TokenKind::kwFor:      return "kwFor";
         case TokenKind::kwExtern:   return "kwExtern";
         case TokenKind::kwImport:   return "kwImport";
+        case TokenKind::KwCast:     return "KwCast";
+        case TokenKind::KwBitcast:  return "KwBitcast";
     }
     return "Unknown";
 }

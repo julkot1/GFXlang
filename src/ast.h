@@ -44,6 +44,8 @@ enum class ExprKind {
     FieldAccess,
     Call,
     StaticCall,
+    Cast,
+    Bitcast,
     Tuple,
     Array,
     StructLit,

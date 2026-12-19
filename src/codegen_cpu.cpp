@@ -553,6 +553,64 @@ static llvm::Value* emit_not(CpuCodegen& cg, const Expr& e) {
     return nullptr;
 }
 
+static llvm::Value* emit_cast(CpuCodegen& cg, const Expr& e) {
+    llvm::Value* v = emit_expr(cg, e.args[0]);
+    llvm::Type* dst = lower_type(cg, e.type, e.line);
+    if (!v || !dst) return nullptr;
+
+    llvm::Type* src = v->getType();
+    if (src == dst) return v;
+
+    // To bool (i1)
+    if (dst->isIntegerTy(1)) {
+        if (src->isIntegerTy()) return cg.builder.CreateICmpNE(v, llvm::ConstantInt::get(src, 0));
+        if (src->isFloatTy())   return cg.builder.CreateFCmpONE(v, llvm::ConstantFP::get(src, 0.0));
+        if (src->isPointerTy()) return cg.builder.CreateIsNotNull(v);
+    }
+
+    // From bool (i1)
+    if (src->isIntegerTy(1)) {
+        if (dst->isIntegerTy()) return cg.builder.CreateZExt(v, dst);
+        if (dst->isFloatTy())   return cg.builder.CreateUIToFP(v, dst);
+    }
+
+    if (src->isIntegerTy() && dst->isIntegerTy())           return cg.builder.CreateIntCast(v, dst, true);
+    if (src->isIntegerTy() && dst->isFloatTy())             return cg.builder.CreateSIToFP(v, dst);
+    if (src->isFloatTy() && dst->isIntegerTy())             return cg.builder.CreateFPToSI(v, dst);
+    if (src->isFloatingPointTy() && dst->isFloatingPointTy()) return cg.builder.CreateFPCast(v, dst);
+    if (src->isPointerTy() && dst->isIntegerTy())           return cg.builder.CreatePtrToInt(v, dst);
+    if (src->isIntegerTy() && dst->isPointerTy())           return cg.builder.CreateIntToPtr(v, dst);
+
+    add_error(cg, e.line, "cannot cast to '" + e.type.name + "'");
+    return nullptr;
+}
+
+static llvm::Value* emit_bitcast(CpuCodegen& cg, const Expr& e) {
+    llvm::Value* v = emit_expr(cg, e.args[0]);
+    llvm::Type* dst = lower_type(cg, e.type, e.line);
+    if (!v || !dst) return nullptr;
+
+    llvm::Type* src = v->getType();
+    if (src == dst) return v;
+
+    const llvm::DataLayout& dl = cg.mod.getDataLayout();
+    uint64_t src_bits = dl.getTypeSizeInBits(src);
+    uint64_t dst_bits = dl.getTypeSizeInBits(dst);
+    if (src_bits != dst_bits) {
+        add_error(cg, e.line, "bitcast size mismatch: " + std::to_string(src_bits) +
+                              " bits -> " + std::to_string(dst_bits) + " bits");
+        return nullptr;
+    }
+
+    if (src->isAggregateType() || dst->isAggregateType()) {
+        llvm::Value* tmp = cg.builder.CreateAlloca(src, nullptr, "bitcast.tmp");
+        cg.builder.CreateStore(v, tmp);
+        return cg.builder.CreateLoad(dst, tmp, "bitcast");
+    }
+
+    return cg.builder.CreateBitCast(v, dst, "bitcast");
+}
+
 static llvm::Value* emit_expr(CpuCodegen& cg, const Expr& e) {
     switch (e.kind) {
         case ExprKind::IntLit:      return llvm::ConstantInt::get(llvm::Type::getInt32Ty(cg.ctx), std::stoi(e.text));
@@ -561,10 +619,12 @@ static llvm::Value* emit_expr(CpuCodegen& cg, const Expr& e) {
         case ExprKind::Ident:       return emit_ident(cg, e);
         case ExprKind::UnaryPlus:   return emit_expr(cg, e.args[0]);
         case ExprKind::UnaryMinus:  return emit_unary_minus(cg, e);
-        case ExprKind::UnaryNot:return emit_not(cg, e);
+        case ExprKind::UnaryNot:    return emit_not(cg, e);
         case ExprKind::FieldAccess: return emit_field_access(cg, e);
         case ExprKind::Call:        return emit_call(cg, e);
         case ExprKind::StaticCall:  return emit_static_call(cg, e);
+        case ExprKind::Cast:        return emit_cast(cg, e);
+        case ExprKind::Bitcast:     return emit_bitcast(cg, e);
         case ExprKind::StructLit:   return emit_struct_lit(cg, e);
         case ExprKind::Binary:      return emit_binary(cg, e);
         case ExprKind::Tuple:

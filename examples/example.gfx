@@ -1,4 +1,4 @@
-@import "io.gfx"
+@import std::io;
 
 struct Vertex {
     pos: vec3,
@@ -35,7 +35,11 @@ fn init() {
         Vertex { pos: vec3( 0.5,  0.5, 0.5), col: vec3(0.0, 0.0, 1.0) },
     ]);
     let pid = getpid();
-    puts("Hello from GFXlang!");
+    let a : float = 3.14;
+    let b : int = 42;
+    let c : int =  cast<int>(a) + b;
+    io::print_int(c);
+    io::puts("Hello from GFXlang!");
 }
 
 fn loop(dt: float) {

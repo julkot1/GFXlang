@@ -27,6 +27,8 @@ enum class TokenKind {
     kwFor, 
     kwExtern,
     kwImport,
+    KwCast,
+    KwBitcast,
 
     // Delimiters
     LBrace,    // {
