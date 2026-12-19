@@ -56,16 +56,20 @@ enum class StmtKind {
     Assign,
     Draw,
     Expr,
+    If,
+    Else,
 };
 
 struct Stmt {
     StmtKind kind = StmtKind::Expr;
-    std::string name;        // var name (Let/Assign) or pipeline name (Draw)
+    std::string name;              // var name (Let/Assign) or pipeline name (Draw)
     bool has_type = false;
-    Type type;               // optional type for Let
+    Type type;                     // optional type for Let
     bool has_expr = false;
-    Expr expr;               // value for Return/Let/Assign/Expr
-    std::vector<Expr> args;  // arguments for Draw
+    Expr expr;                     // value for Return/Let/Assign/Expr or condition for If
+    std::vector<Expr> args;        // arguments for Draw
+    std::vector<Stmt> then_body;   // body for If
+    std::vector<Stmt> else_body;   // optional else / else-if body for If
     int line = 0;
 };
 

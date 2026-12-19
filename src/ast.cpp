@@ -111,6 +111,19 @@ static void print_stmt(const Stmt& s, int indent) {
             std::cout << "ExprStmt\n";
             if (s.has_expr) print_expr(s.expr, indent + 1);
             break;
+        case StmtKind::If:
+            std::cout << "If\n";
+            if (s.has_expr) print_expr(s.expr, indent + 1);
+            for (const Stmt& st : s.then_body) print_stmt(st, indent + 1);
+            if (!s.else_body.empty()) {
+                print_indent(indent);
+                std::cout << "Else\n";
+                for (const Stmt& st : s.else_body) print_stmt(st, indent + 1);
+            }
+            break;
+        case StmtKind::Else:
+            std::cout << "Else\n";
+            break;
     }
 }
 

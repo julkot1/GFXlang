@@ -50,6 +50,7 @@ static Token expect(Parser& p, TokenKind kind, const char* what) {
 static Expr parse_expr(Parser& p);
 static Type parse_type(Parser& p);
 static Field parse_field(Parser& p);
+static Stmt parse_stmt(Parser& p);
 
 static std::vector<Type> parse_type_list(Parser& p, TokenKind closing, const char* closing_str) {
     std::vector<Type> items;
@@ -382,14 +383,43 @@ static Stmt parse_assign_or_expr(Parser& p) {
     return s;
 }
 
+static std::vector<Stmt> parse_block(Parser& p) {
+    std::vector<Stmt> body;
+    expect(p, TokenKind::LBrace, "'{'");
+    while (!check(p, TokenKind::RBrace) && !at_end(p)) {
+        body.push_back(parse_stmt(p));
+    }
+    expect(p, TokenKind::RBrace, "'}'");
+    return body;
+}
+
+static Stmt parse_if(Parser& p) {
+    Token kw = advance(p);
+    Stmt s;
+    s.kind = StmtKind::If;
+    s.line = kw.line;
+    s.has_expr = true;
+    s.expr = parse_expr(p);
+    s.then_body = parse_block(p);
+    if (match(p, TokenKind::KwElse)) {
+        if (check(p, TokenKind::KwIf)) {
+            s.else_body.push_back(parse_if(p));
+        } else {
+            s.else_body = parse_block(p);
+        }
+    }
+    return s;
+}
+
+
 static Stmt parse_stmt(Parser& p) {
     switch (peek(p).kind) {
         case TokenKind::KwReturn: return parse_return(p);
         case TokenKind::KwLet:    return parse_let(p);
         case TokenKind::KwDraw:   return parse_draw(p);
-        case TokenKind::KwIf:
+        case TokenKind::KwIf:     return parse_if(p);
         case TokenKind::KwElse:
-            add_error(p, peek(p), "if/else statements are not supported yet");
+            add_error(p, peek(p), "unexpected 'else' without matching 'if'");
             advance(p);
             return {};
         default:                  return parse_assign_or_expr(p);

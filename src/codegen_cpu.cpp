@@ -554,6 +554,10 @@ static void emit_stmt(CpuCodegen& cg, const Stmt& st) {
         case StmtKind::Assign: emit_assign(cg, st); break;
         case StmtKind::Draw:   emit_draw(cg, st); break;
         case StmtKind::Expr:   if (st.has_expr) emit_expr(cg, st.expr); break;
+        case StmtKind::If:
+        case StmtKind::Else:
+            add_error(cg, st.line, "if/else codegen is not implemented yet");
+            break;
     }
 }
 
