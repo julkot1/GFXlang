@@ -387,6 +387,11 @@ static Stmt parse_stmt(Parser& p) {
         case TokenKind::KwReturn: return parse_return(p);
         case TokenKind::KwLet:    return parse_let(p);
         case TokenKind::KwDraw:   return parse_draw(p);
+        case TokenKind::KwIf:
+        case TokenKind::KwElse:
+            add_error(p, peek(p), "if/else statements are not supported yet");
+            advance(p);
+            return {};
         default:                  return parse_assign_or_expr(p);
     }
 }

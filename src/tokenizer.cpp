@@ -12,6 +12,8 @@ static const std::unordered_map<std::string, TokenKind> kKeywords = {
     {KW_RETURN, TokenKind::KwReturn},
     {KW_LET, TokenKind::KwLet},
     {KW_DRAW, TokenKind::KwDraw},
+    {KW_IF, TokenKind::KwIf},
+    {KW_ELSE, TokenKind::KwElse},
 };
 
 struct Lexer {
@@ -35,7 +37,9 @@ const char* token_kind_name(TokenKind kind) {
         case TokenKind::KwFn:       return "KwFn";
         case TokenKind::KwReturn:   return "KwReturn";
         case TokenKind::KwLet:      return "KwLet";
-        case TokenKind::KwDraw:     return "KwDraw";
+        case TokenKind::KwDraw:     return "KwDraw"; 
+        case TokenKind::KwIf:       return "KwIf";
+        case TokenKind::KwElse:     return "KwElse";
         case TokenKind::LBrace:     return "LBrace";
         case TokenKind::RBrace:     return "RBrace";
         case TokenKind::LParen:     return "LParen";

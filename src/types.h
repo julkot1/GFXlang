@@ -51,6 +51,8 @@ constexpr const char* KW_FN       = "fn";
 constexpr const char* KW_RETURN   = "return";
 constexpr const char* KW_LET      = "let";
 constexpr const char* KW_DRAW     = "draw";
+constexpr const char* KW_IF       = "if";
+constexpr const char* KW_ELSE     = "else";
 
 // Pipeline stage names
 constexpr const char* STAGE_VERTEX   = "vertex";
