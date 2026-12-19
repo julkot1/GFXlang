@@ -643,7 +643,59 @@ static void emit_if(CpuCodegen& cg, const Stmt& st) {
         delete merge_bb;
     }
 }
+static void emit_for(CpuCodegen& cg, const Stmt& st) {
+    llvm::Function* fn = cg.builder.GetInsertBlock()->getParent();
 
+    auto saved_locals = cg.locals;
+    emit_block_stmts(cg, st.init_stmt);
+
+    llvm::BasicBlock* cond_bb  = llvm::BasicBlock::Create(cg.ctx, "for.cond", fn);
+    llvm::BasicBlock* body_bb  = llvm::BasicBlock::Create(cg.ctx, "for.body", fn);
+    llvm::BasicBlock* step_bb  = llvm::BasicBlock::Create(cg.ctx, "for.step");
+    llvm::BasicBlock* merge_bb = llvm::BasicBlock::Create(cg.ctx, "for.end");
+
+    cg.builder.CreateBr(cond_bb);
+
+    cg.builder.SetInsertPoint(cond_bb);
+    if (st.has_expr) {
+        llvm::Value* cond = emit_cond_i1(cg, st.expr);
+        if (!cond) {
+            delete step_bb;
+            delete merge_bb;
+            cg.locals = saved_locals;
+            return;
+        }
+        cg.builder.CreateCondBr(cond, body_bb, merge_bb);
+    } else {
+        cg.builder.CreateBr(body_bb);
+    }
+
+    cg.builder.SetInsertPoint(body_bb);
+    emit_block_stmts(cg, st.then_body);
+    if (!cg.builder.GetInsertBlock()->hasTerminator()) {
+        cg.builder.CreateBr(step_bb);
+    }
+
+    if (!step_bb->use_empty()) {
+        step_bb->insertInto(fn);
+        cg.builder.SetInsertPoint(step_bb);
+        emit_block_stmts(cg, st.step_stmt);
+        if (!cg.builder.GetInsertBlock()->hasTerminator()) {
+            cg.builder.CreateBr(cond_bb);
+        }
+    } else {
+        delete step_bb;
+    }
+
+    cg.locals = saved_locals;
+
+    if (!merge_bb->use_empty()) {
+        merge_bb->insertInto(fn);
+        cg.builder.SetInsertPoint(merge_bb);
+    } else {
+        delete merge_bb;
+    }
+}
 static void emit_stmt(CpuCodegen& cg, const Stmt& st) {
     switch (st.kind) {
         case StmtKind::Return: emit_return(cg, st); break;
@@ -653,9 +705,7 @@ static void emit_stmt(CpuCodegen& cg, const Stmt& st) {
         case StmtKind::Expr:   if (st.has_expr) emit_expr(cg, st.expr); break;
         case StmtKind::If:     emit_if(cg, st); break;
         case StmtKind::Else:   break;
-        case StmtKind::For:
-            add_error(cg, st.line, "for loop codegen is not implemented yet");
-            break;
+        case StmtKind::For:    emit_for(cg, st); break;
     }
 }
 
