@@ -477,11 +477,49 @@ static llvm::Value* emit_binary(CpuCodegen& cg, const Expr& e) {
         case BinOp::Mod:
             if (lhs->getType()->isIntegerTy()) return cg.builder.CreateSRem(lhs, rhs);
             break;
+        case BinOp::Eq:
+            if (lhs->getType()->isFloatTy())   return cg.builder.CreateFCmpOEQ(lhs, rhs);
+            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateICmpEQ(lhs, rhs);
+            break;
+        case BinOp::NotEq:
+            if (lhs->getType()->isFloatTy())   return cg.builder.CreateFCmpONE(lhs, rhs);
+            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateICmpNE(lhs, rhs);
+            break;
+        case BinOp::Lt:
+            if (lhs->getType()->isFloatTy())   return cg.builder.CreateFCmpOLT(lhs, rhs);
+            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateICmpSLT(lhs, rhs);
+            break;
+        case BinOp::LtEq:
+            if (lhs->getType()->isFloatTy())   return cg.builder.CreateFCmpOLE(lhs, rhs);
+            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateICmpSLE(lhs, rhs);
+            break;
+        case BinOp::Gt:
+            if (lhs->getType()->isFloatTy())   return cg.builder.CreateFCmpOGT(lhs, rhs);
+            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateICmpSGT(lhs, rhs);
+            break;
+        case BinOp::GtEq:
+            if (lhs->getType()->isFloatTy())   return cg.builder.CreateFCmpOGE(lhs, rhs);
+            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateICmpSGE(lhs, rhs);
+            break;  
+        case BinOp::And:
+            if (lhs->getType()->isIntegerTy(1)) return cg.builder.CreateAnd(lhs, rhs);
+            break;
+        case BinOp::Or:
+            if (lhs->getType()->isIntegerTy(1)) return cg.builder.CreateOr(lhs, rhs);
+            break;  
         default:
             break;
     }
 
     add_error(cg, e.line, "unsupported binary operation");
+    return nullptr;
+}
+
+static llvm::Value* emit_not(CpuCodegen& cg, const Expr& e) {
+    llvm::Value* v = emit_expr(cg, e.args[0]);
+    if (!v) return nullptr;
+    if (v->getType()->isIntegerTy(1)) return cg.builder.CreateNot(v);
+    add_error(cg, e.line, "unary '!' only supported on bool");
     return nullptr;
 }
 
@@ -493,9 +531,7 @@ static llvm::Value* emit_expr(CpuCodegen& cg, const Expr& e) {
         case ExprKind::Ident:       return emit_ident(cg, e);
         case ExprKind::UnaryPlus:   return emit_expr(cg, e.args[0]);
         case ExprKind::UnaryMinus:  return emit_unary_minus(cg, e);
-        case ExprKind::UnaryNot:
-            add_error(cg, e.line, "unary '!' codegen is not implemented yet");
-            return nullptr;
+        case ExprKind::UnaryNot:return emit_not(cg, e);
         case ExprKind::FieldAccess: return emit_field_access(cg, e);
         case ExprKind::Call:        return emit_call(cg, e);
         case ExprKind::StaticCall:  return emit_static_call(cg, e);
