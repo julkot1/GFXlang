@@ -25,6 +25,8 @@ let cube_mesh : Buffer<Vertex>;
 fn init() {
     window(1280, 720, "GFXlang ");
     // GPU Resource Allocation
+    let x : float;
+    x = 0.5 + 2.0;
     cube_mesh = Buffer<Vertex>::from([
         Vertex { pos: vec3(-0.5, -0.5, 0.5), col: vec3(1.0, 0.0, 0.0) },
         Vertex { pos: vec3( 0.5, -0.5, 0.5), col: vec3(0.0, 1.0, 0.0) },

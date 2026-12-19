@@ -43,9 +43,17 @@ static void print_expr(const Expr& e, int indent) {
         case ExprKind::Ident:
             std::cout << "Ident(" << e.text << ")\n";
             break;
+        case ExprKind::UnaryPlus:
+            std::cout << "UnaryPlus\n";
+            if (!e.args.empty()) print_expr(e.args[0], indent + 1);
+            break;
         case ExprKind::UnaryMinus:
             std::cout << "UnaryMinus\n";
             if (!e.args.empty()) print_expr(e.args[0], indent + 1);
+            break;
+        case ExprKind::Binary:
+            std::cout << "Binary(" << e.text << ")\n";
+            for (const Expr& operand : e.args) print_expr(operand, indent + 1);
             break;
         case ExprKind::FieldAccess:
             std::cout << "FieldAccess(." << e.text << ")\n";

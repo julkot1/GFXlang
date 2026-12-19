@@ -52,6 +52,10 @@ const char* token_kind_name(TokenKind kind) {
         case TokenKind::Minus:      return "Minus";
         case TokenKind::Arrow:      return "Arrow";
         case TokenKind::ColonColon: return "ColonColon";
+        case TokenKind::Add:        return "Add";
+        case TokenKind::Mul:        return "Mul";
+        case TokenKind::Div:        return "Div";
+        case TokenKind::Mod:        return "Mod";
     }
     return "Unknown";
 }
@@ -163,6 +167,10 @@ static Token read_symbol(Lexer& lex, int start_line, int start_col) {
         case '.': kind = TokenKind::Dot;       break;
         case '=': kind = TokenKind::Eq;        break;
         case '-': kind = TokenKind::Minus;     break;
+        case '+': kind = TokenKind::Add;       break;
+        case '*': kind = TokenKind::Mul;       break;
+        case '/': kind = TokenKind::Div;       break;
+        case '%': kind = TokenKind::Mod;       break;
         default:  kind = TokenKind::Unknown;   break;
     }
     return {kind, std::string(1, c), start_line, start_col};

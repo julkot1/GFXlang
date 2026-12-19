@@ -42,6 +42,10 @@ enum class TokenKind {
     Minus,      // -
     Arrow,      // ->
     ColonColon, // ::
+    Add, // +
+    Mul, // *
+    Div, // /
+    Mod, // %
 };
 
 struct Token {

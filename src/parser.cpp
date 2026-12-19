@@ -107,20 +107,86 @@ static Field parse_field(Parser& p) {
 // --- Expressions ---
 
 static Expr parse_primary(Parser& p);
+static Expr parse_postfix(Parser& p);
+
+static int binary_precedence(TokenKind kind) {
+    switch (kind) {
+        case TokenKind::Add:
+        case TokenKind::Minus: return 10;
+        case TokenKind::Mul:
+        case TokenKind::Div:
+        case TokenKind::Mod:   return 20;
+        default:               return -1;
+    }
+}
+
+static BinOp token_to_binop(TokenKind kind) {
+    switch (kind) {
+        case TokenKind::Add:   return BinOp::Add;
+        case TokenKind::Minus: return BinOp::Sub;
+        case TokenKind::Mul:   return BinOp::Mul;
+        case TokenKind::Div:   return BinOp::Div;
+        case TokenKind::Mod:   return BinOp::Mod;
+        default:               return BinOp::Add;
+    }
+}
 
 static Expr parse_unary(Parser& p) {
-    Token op = advance(p);
-    Expr e;
-    e.kind = ExprKind::UnaryMinus;
-    e.text = op.text;
-    e.args.push_back(parse_primary(p));
-    e.line = op.line;
-    return e;
+    switch (peek(p).kind) {
+        case TokenKind::Minus: {
+            Token op = advance(p);
+            Expr e;
+            e.kind = ExprKind::UnaryMinus;
+            e.text = op.text;
+            e.args.push_back(parse_unary(p));
+            e.line = op.line;
+            return e;
+        }
+        case TokenKind::Add: {
+            Token op = advance(p);
+            Expr e;
+            e.kind = ExprKind::UnaryPlus;
+            e.text = op.text;
+            e.args.push_back(parse_unary(p));
+            e.line = op.line;
+            return e;
+        }
+        default:
+            return parse_postfix(p);
+    }
+}
+
+static Expr parse_binary(Parser& p, Expr left, int min_prec) {
+    while (true) {
+        int prec = binary_precedence(peek(p).kind);
+        if (prec < min_prec) break;
+
+        Token op = advance(p);
+        Expr right = parse_unary(p);
+
+        while (binary_precedence(peek(p).kind) > prec) {
+            right = parse_binary(p, right, binary_precedence(peek(p).kind));
+        }
+
+        Expr bin;
+        bin.kind = ExprKind::Binary;
+        bin.op = token_to_binop(op.kind);
+        bin.text = op.text;
+        bin.args.push_back(left);
+        bin.args.push_back(right);
+        bin.line = op.line;
+        left = bin;
+    }
+    return left;
 }
 
 static Expr parse_literal(Parser& p, ExprKind kind) {
     Token t = advance(p);
-    return {kind, t.text, {}, {}, {}, t.line};
+    Expr e;
+    e.kind = kind;
+    e.text = t.text;
+    e.line = t.line;
+    return e;
 }
 
 static Expr parse_static_call(Parser& p, const Token& name) {
@@ -179,7 +245,13 @@ static Expr parse_ident_expr(Parser& p) {
         case TokenKind::ColonColon: return parse_static_call(p, name);
         case TokenKind::LBrace:     return parse_struct_lit(p, name);
         case TokenKind::LParen:     return parse_call(p, name);
-        default:                    return {ExprKind::Ident, name.text, {}, {}, {}, name.line};
+        default: {
+            Expr e;
+            e.kind = ExprKind::Ident;
+            e.text = name.text;
+            e.line = name.line;
+            return e;
+        }
     }
 }
 
@@ -211,7 +283,6 @@ static Expr parse_array(Parser& p) {
 
 static Expr parse_primary(Parser& p) {
     switch (peek(p).kind) {
-        case TokenKind::Minus:     return parse_unary(p);
         case TokenKind::IntLit:    return parse_literal(p, ExprKind::IntLit);
         case TokenKind::FloatLit:  return parse_literal(p, ExprKind::FloatLit);
         case TokenKind::StringLit: return parse_literal(p, ExprKind::StringLit);
@@ -225,7 +296,7 @@ static Expr parse_primary(Parser& p) {
     }
 }
 
-static Expr parse_expr(Parser& p) {
+static Expr parse_postfix(Parser& p) {
     Expr expr = parse_primary(p);
     while (match(p, TokenKind::Dot)) {
         Token field = expect(p, TokenKind::Ident, "field name");
@@ -237,6 +308,10 @@ static Expr parse_expr(Parser& p) {
         expr = access;
     }
     return expr;
+}
+
+static Expr parse_expr(Parser& p) {
+    return parse_binary(p, parse_unary(p), 0);
 }
 
 // --- Statements ---

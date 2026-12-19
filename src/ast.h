@@ -16,12 +16,22 @@ struct Field {
     int line = 0;
 };
 
+enum class BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+};
+
 enum class ExprKind {
     IntLit,
     FloatLit,
     StringLit,
     Ident,
+    UnaryPlus,
     UnaryMinus,
+    Binary,
     FieldAccess,
     Call,
     StaticCall,
@@ -32,10 +42,11 @@ enum class ExprKind {
 
 struct Expr {
     ExprKind kind = ExprKind::Ident;
-    std::string text;                   // literal text, ident, field name, callee, or struct name
-    Type type;                          // receiver type for StaticCall (e.g. Buffer<Vertex>)
+    BinOp op = BinOp::Add;                // operator for Binary
+    std::string text;                     // literal text, ident, field name, callee, or struct name
+    Type type;                            // receiver type for StaticCall (e.g. Buffer<Vertex>)
     std::vector<std::string> field_names; // field names for StructLit
-    std::vector<Expr> args;             // child exprs (operand, base, call args, tuple/array elems, struct values)
+    std::vector<Expr> args;               // child exprs (operand, lhs/rhs, base, call args, tuple/array elems, struct values)
     int line = 0;
 };
 
