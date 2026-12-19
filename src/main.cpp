@@ -87,6 +87,7 @@ int main(int argc, char** argv) {
         }
         return 1;
     }
+    print_ast(program);
 
     std::string obj_path = out_path + ".o";
     std::string ir;
