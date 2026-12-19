@@ -55,23 +55,11 @@ static bool link_executable(const std::string& obj_path, const std::string& out_
 }
 
 int main(int argc, char** argv) {
-    bool dump_tokens = false;
-    bool dump_ast = false;
-    bool dump_ir = false;
-    bool compile_only = false;
     const char* input_path = nullptr;
-    std::string out_path;
+    std::string out_path = "a.out";
 
     for (int i = 1; i < argc; i++) {
-        if (std::strcmp(argv[i], "--tokens") == 0) {
-            dump_tokens = true;
-        } else if (std::strcmp(argv[i], "--ast") == 0) {
-            dump_ast = true;
-        } else if (std::strcmp(argv[i], "--ir") == 0) {
-            dump_ir = true;
-        } else if (std::strcmp(argv[i], "-c") == 0) {
-            compile_only = true;
-        } else if (std::strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
+        if (std::strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
             out_path = argv[++i];
         } else {
             input_path = argv[i];
@@ -79,7 +67,7 @@ int main(int argc, char** argv) {
     }
 
     if (!input_path) {
-        std::cerr << "Usage: gfxc [--tokens|--ast|--ir|-c] [-o out] <file.gfx>\n";
+        std::cerr << "Usage: gfxc [-o out] <file.gfx>\n";
         return 1;
     }
 
@@ -90,14 +78,6 @@ int main(int argc, char** argv) {
     }
 
     std::vector<Token> tokens = tokenize(source);
-    if (dump_tokens) {
-        for (const Token& tok : tokens) {
-            std::cout << tok.line << ":" << tok.col << "\t"
-                      << token_kind_name(tok.kind) << "\t"
-                      << tok.text << "\n";
-        }
-        return 0;
-    }
 
     Program program;
     std::vector<std::string> errors;
@@ -108,31 +88,13 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    if (dump_ast) {
-        print_ast(program);
-        return 0;
-    }
-
-    if (out_path.empty()) {
-        out_path = compile_only ? "a.o" : "a.out";
-    }
-    std::string obj_path = dump_ir ? "" : (compile_only ? out_path : out_path + ".o");
-
+    std::string obj_path = out_path + ".o";
     std::string ir;
     if (!codegen_cpu(program, ir, obj_path, errors)) {
         for (const std::string& err : errors) {
             std::cerr << "Codegen error: " << err << "\n";
         }
         return 1;
-    }
-
-    if (dump_ir) {
-        std::cout << ir;
-        return 0;
-    }
-    if (compile_only) {
-        std::cout << "Emitted " << obj_path << "\n";
-        return 0;
     }
 
     bool linked = link_executable(obj_path, out_path);
