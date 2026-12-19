@@ -117,7 +117,15 @@ struct GlobalDecl {
     int line = 0;
 };
 
+struct ImportDecl {
+    std::string path;   // e.g. "local.gfx", "io.gfx" (when is_std), or "utils/mesh.gfx"
+    std::string alias;  // namespace name: "local", "io", "mesh"
+    bool is_std = false;
+    int line = 0;
+};
+
 struct Program {
+    std::vector<ImportDecl> imports;
     std::vector<StructDecl> structs;
     std::vector<PipelineDecl> pipelines;
     std::vector<GlobalDecl> globals;

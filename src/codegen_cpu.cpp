@@ -28,11 +28,13 @@ struct CpuCodegen {
     llvm::Module mod;
     llvm::IRBuilder<> builder;
 
+    const LoadedModule* current_mod = nullptr;
+
     std::unordered_map<std::string, llvm::StructType*> structs;
     std::unordered_map<std::string, const StructDecl*> struct_decls;
-    std::unordered_map<std::string, VarSlot> globals;
+    std::unordered_map<std::string, std::unordered_map<std::string, VarSlot>> mod_globals;
     std::unordered_map<std::string, VarSlot> locals;
-    std::unordered_map<std::string, llvm::Function*> functions;
+    std::unordered_map<std::string, std::unordered_map<std::string, llvm::Function*>> mod_functions;
 
     llvm::Function* rt_window = nullptr;
     llvm::Function* rt_clear = nullptr;
@@ -74,8 +76,13 @@ static void add_error(CpuCodegen& cg, int line, const std::string& msg) {
 static const VarSlot* lookup_var(const CpuCodegen& cg, const std::string& name) {
     auto it = cg.locals.find(name);
     if (it != cg.locals.end()) return &it->second;
-    auto git = cg.globals.find(name);
-    if (git != cg.globals.end()) return &git->second;
+    if (cg.current_mod) {
+        auto mit = cg.mod_globals.find(cg.current_mod->id);
+        if (mit != cg.mod_globals.end()) {
+            auto git = mit->second.find(name);
+            if (git != mit->second.end()) return &git->second;
+        }
+    }
     return nullptr;
 }
 
@@ -195,36 +202,43 @@ static void declare_runtime(CpuCodegen& cg) {
         llvm::Function::ExternalLinkage, PRINT_VEC_FUNC_NAME, cg.mod);
 }
 
-static void emit_structs(CpuCodegen& cg, const Program& prog) {
-    for (const StructDecl& st : prog.structs) {
-        cg.structs[st.name] = llvm::StructType::create(cg.ctx, st.name);
-        cg.struct_decls[st.name] = &st;
+static void emit_structs(CpuCodegen& cg, const std::vector<LoadedModule>& modules) {
+    for (const LoadedModule& m : modules) {
+        for (const StructDecl& st : m.ast.structs) {
+            cg.structs[st.name] = llvm::StructType::create(cg.ctx, st.name);
+            cg.struct_decls[st.name] = &st;
+        }
     }
 
-    for (const StructDecl& st : prog.structs) {
-        std::vector<llvm::Type*> field_types;
-        for (const Field& f : st.fields) {
-            llvm::Type* ft = lower_type(cg, f.type, f.line);
-            if (!ft) return;
-            field_types.push_back(ft);
+    for (const LoadedModule& m : modules) {
+        for (const StructDecl& st : m.ast.structs) {
+            std::vector<llvm::Type*> field_types;
+            for (const Field& f : st.fields) {
+                llvm::Type* ft = lower_type(cg, f.type, f.line);
+                if (!ft) return;
+                field_types.push_back(ft);
+            }
+            cg.structs[st.name]->setBody(field_types, false);
         }
-        cg.structs[st.name]->setBody(field_types, false);
     }
 }
 
-static void emit_globals(CpuCodegen& cg, const Program& prog) {
-    for (const GlobalDecl& g : prog.globals) {
-        if (!g.has_type) {
-            add_error(cg, g.line, "global '" + g.name + "' requires an explicit type");
-            continue;
-        }
-        llvm::Type* ty = lower_type(cg, g.type, g.line);
-        if (!ty) continue;
+static void emit_globals(CpuCodegen& cg, const std::vector<LoadedModule>& modules) {
+    for (const LoadedModule& m : modules) {
+        for (const GlobalDecl& g : m.ast.globals) {
+            if (!g.has_type) {
+                add_error(cg, g.line, "global '" + g.name + "' requires an explicit type");
+                continue;
+            }
+            llvm::Type* ty = lower_type(cg, g.type, g.line);
+            if (!ty) continue;
 
-        llvm::Constant* init_val = llvm::Constant::getNullValue(ty);
-        auto* gv = new llvm::GlobalVariable(
-            cg.mod, ty, false, llvm::GlobalValue::InternalLinkage, init_val, g.name);
-        cg.globals[g.name] = {gv, ty};
+            std::string sym_name = m.id.empty() ? g.name : (m.id + "__" + g.name);
+            llvm::Constant* init_val = llvm::Constant::getNullValue(ty);
+            auto* gv = new llvm::GlobalVariable(
+                cg.mod, ty, false, llvm::GlobalValue::InternalLinkage, init_val, sym_name);
+            cg.mod_globals[m.id][g.name] = {gv, ty};
+        }
     }
 }
 
@@ -341,20 +355,24 @@ static llvm::Value* emit_print_call(CpuCodegen& cg, const Expr& e) {
     return nullptr;
 }
 
-static llvm::Value* emit_user_call(CpuCodegen& cg, const Expr& e) {
-    auto it = cg.functions.find(e.text);
-    if (it == cg.functions.end()) {
-        add_error(cg, e.line, "unknown function '" + e.text + "'");
-        return nullptr;
-    }
-
+static llvm::Value* emit_fn_call(CpuCodegen& cg, llvm::Function* fn, const Expr& e) {
     std::vector<llvm::Value*> args;
     for (const Expr& arg : e.args) {
         llvm::Value* v = emit_expr(cg, arg);
         if (!v) return nullptr;
         args.push_back(v);
     }
-    return cg.builder.CreateCall(it->second, args);
+    return cg.builder.CreateCall(fn, args);
+}
+
+static llvm::Value* emit_user_call(CpuCodegen& cg, const Expr& e) {
+    auto& fns = cg.mod_functions[cg.current_mod->id];
+    auto it = fns.find(e.text);
+    if (it == fns.end()) {
+        add_error(cg, e.line, "unknown function '" + e.text + "'");
+        return nullptr;
+    }
+    return emit_fn_call(cg, it->second, e);
 }
 
 static llvm::Value* emit_call(CpuCodegen& cg, const Expr& e) {
@@ -399,16 +417,26 @@ static llvm::Value* emit_buffer_from(CpuCodegen& cg, const Expr& e) {
     return cg.builder.CreateCall(cg.rt_create_buffer, {buf_ptr, size_val, count_val}, "buf_handle");
 }
 
-static llvm::Value* emit_static_call(CpuCodegen& cg, const Expr& e) {
-    switch (e.type.kind) {
-        case TypeKind::Buffer:
-            if (e.text == METHOD_FROM) return emit_buffer_from(cg, e);
-            break;
-        default:
-            break;
+static llvm::Value* emit_module_call(CpuCodegen& cg, const Expr& e) {
+    auto iit = cg.current_mod->imports.find(e.type.name);
+    if (iit == cg.current_mod->imports.end()) {
+        add_error(cg, e.line, "unknown module '" + e.type.name + "' in '" + e.type.name + "::" + e.text + "'");
+        return nullptr;
     }
-    add_error(cg, e.line, "unsupported static call '" + e.type.name + "::" + e.text + "'");
-    return nullptr;
+    auto& fns = cg.mod_functions[iit->second];
+    auto fit = fns.find(e.text);
+    if (fit == fns.end()) {
+        add_error(cg, e.line, "module '" + e.type.name + "' has no function '" + e.text + "'");
+        return nullptr;
+    }
+    return emit_fn_call(cg, fit->second, e);
+}
+
+static llvm::Value* emit_static_call(CpuCodegen& cg, const Expr& e) {
+    if (e.type.kind == TypeKind::Buffer && e.text == METHOD_FROM) {
+        return emit_buffer_from(cg, e);
+    }
+    return emit_module_call(cg, e);
 }
 
 static llvm::Value* emit_struct_lit(CpuCodegen& cg, const Expr& e) {
@@ -711,54 +739,64 @@ static void emit_stmt(CpuCodegen& cg, const Stmt& st) {
 
 // --- Functions & target output ---
 
-static void emit_functions(CpuCodegen& cg, const Program& prog) {
-    for (const FnDecl& fn : prog.functions) {
-        llvm::Type* ret_ty = fn.has_return_type
-                                 ? lower_type(cg, fn.return_type, fn.line)
-                                 : llvm::Type::getVoidTy(cg.ctx);
-        if (!ret_ty) continue;
+static void emit_functions(CpuCodegen& cg, const std::vector<LoadedModule>& modules) {
+    for (const LoadedModule& m : modules) {
+        for (const FnDecl& fn : m.ast.functions) {
+            llvm::Type* ret_ty = fn.has_return_type
+                                     ? lower_type(cg, fn.return_type, fn.line)
+                                     : llvm::Type::getVoidTy(cg.ctx);
+            if (!ret_ty) continue;
 
-        std::vector<llvm::Type*> param_types;
-        for (const Field& p : fn.params) {
-            llvm::Type* pt = lower_type(cg, p.type, p.line);
-            if (!pt) return;
-            param_types.push_back(pt);
+            std::vector<llvm::Type*> param_types;
+            for (const Field& p : fn.params) {
+                llvm::Type* pt = lower_type(cg, p.type, p.line);
+                if (!pt) return;
+                param_types.push_back(pt);
+            }
+
+            std::string llvm_name = fn.is_extenrnal
+                                        ? fn.name
+                                        : (m.id.empty() ? mangle_fn_name(fn.name) : (m.id + "__" + fn.name));
+            llvm::Function* llvm_fn = fn.is_extenrnal ? cg.mod.getFunction(llvm_name) : nullptr;
+            if (!llvm_fn) {
+                auto* fn_ty = llvm::FunctionType::get(ret_ty, param_types, false);
+                llvm_fn = llvm::Function::Create(
+                    fn_ty, llvm::Function::ExternalLinkage, llvm_name, cg.mod);
+            }
+            cg.mod_functions[m.id][fn.name] = llvm_fn;
         }
-
-        std::string llvm_name = fn.is_extenrnal ? fn.name : mangle_fn_name(fn.name);
-        auto* fn_ty = llvm::FunctionType::get(ret_ty, param_types, false);
-        auto* llvm_fn = llvm::Function::Create(
-            fn_ty, llvm::Function::ExternalLinkage, llvm_name, cg.mod);
-        cg.functions[fn.name] = llvm_fn;
     }
 
-    for (const FnDecl& fn : prog.functions) {
-        if (fn.is_extenrnal) continue;
-        auto it = cg.functions.find(fn.name);
-        if (it == cg.functions.end()) continue;
-        llvm::Function* llvm_fn = it->second;
+    for (const LoadedModule& m : modules) {
+        cg.current_mod = &m;
+        for (const FnDecl& fn : m.ast.functions) {
+            if (fn.is_extenrnal) continue;
+            auto it = cg.mod_functions[m.id].find(fn.name);
+            if (it == cg.mod_functions[m.id].end()) continue;
+            llvm::Function* llvm_fn = it->second;
 
-        llvm::BasicBlock* entry = llvm::BasicBlock::Create(cg.ctx, "entry", llvm_fn);
-        cg.builder.SetInsertPoint(entry);
-        cg.locals.clear();
+            llvm::BasicBlock* entry = llvm::BasicBlock::Create(cg.ctx, "entry", llvm_fn);
+            cg.builder.SetInsertPoint(entry);
+            cg.locals.clear();
 
-        unsigned idx = 0;
-        for (llvm::Argument& arg : llvm_fn->args()) {
-            const std::string& pname = fn.params[idx].name;
-            arg.setName(pname);
-            llvm::Value* slot = cg.builder.CreateAlloca(arg.getType(), nullptr, pname + ".addr");
-            cg.builder.CreateStore(&arg, slot);
-            cg.locals[pname] = {slot, arg.getType()};
-            idx++;
-        }
+            unsigned idx = 0;
+            for (llvm::Argument& arg : llvm_fn->args()) {
+                const std::string& pname = fn.params[idx].name;
+                arg.setName(pname);
+                llvm::Value* slot = cg.builder.CreateAlloca(arg.getType(), nullptr, pname + ".addr");
+                cg.builder.CreateStore(&arg, slot);
+                cg.locals[pname] = {slot, arg.getType()};
+                idx++;
+            }
 
-        emit_block_stmts(cg, fn.body);
+            emit_block_stmts(cg, fn.body);
 
-        if (!cg.builder.GetInsertBlock()->hasTerminator()) {
-            if (llvm_fn->getReturnType()->isVoidTy()) {
-                cg.builder.CreateRetVoid();
-            } else {
-                add_error(cg, fn.line, "non-void function '" + fn.name + "' missing return");
+            if (!cg.builder.GetInsertBlock()->hasTerminator()) {
+                if (llvm_fn->getReturnType()->isVoidTy()) {
+                    cg.builder.CreateRetVoid();
+                } else {
+                    add_error(cg, fn.line, "non-void function '" + fn.name + "' missing return");
+                }
             }
         }
     }
@@ -811,7 +849,7 @@ static bool emit_object_file(llvm::Module& mod, llvm::TargetMachine* tm,
     return true;
 }
 
-bool codegen_cpu(const Program& prog,
+bool codegen_cpu(const std::vector<LoadedModule>& modules,
                  std::string& ir_out,
                  const std::string& obj_path,
                  std::vector<std::string>& errors) {
@@ -822,9 +860,9 @@ bool codegen_cpu(const Program& prog,
     if (!tm) return false;
 
     declare_runtime(cg);
-    emit_structs(cg, prog);
-    emit_globals(cg, prog);
-    emit_functions(cg, prog);
+    emit_structs(cg, modules);
+    emit_globals(cg, modules);
+    emit_functions(cg, modules);
 
     if (!errors.empty()) {
         delete tm;

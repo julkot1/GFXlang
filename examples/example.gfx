@@ -1,10 +1,13 @@
+@import "io.gfx"
+
 struct Vertex {
     pos: vec3,
     col: vec3,
 }
 
 extern fn getpid() -> int;
-
+extern fn putchar(c: int) -> int;
+extern fn puts(s: string) -> int;
 pipeline TrianglePipeline {
 
     input v: Vertex;
@@ -32,7 +35,7 @@ fn init() {
         Vertex { pos: vec3( 0.5,  0.5, 0.5), col: vec3(0.0, 0.0, 1.0) },
     ]);
     let pid = getpid();
-     print(pid);
+    puts("Hello from GFXlang!");
 }
 
 fn loop(dt: float) {

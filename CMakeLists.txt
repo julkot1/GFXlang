@@ -23,6 +23,7 @@ add_executable(gfxc
     src/tokenizer.cpp
     src/ast.cpp
     src/parser.cpp
+    src/loader.cpp
     src/codegen_cpu.cpp
     src/types.h
 )
@@ -87,4 +88,5 @@ target_link_libraries(gfx_runtime PUBLIC
 add_dependencies(gfxc gfx_runtime)
 target_compile_definitions(gfxc PRIVATE
     GFXC_RUNTIME_LIB="$<TARGET_FILE:gfx_runtime>"
+    GFXC_STD_DIR="${CMAKE_CURRENT_SOURCE_DIR}/std"
 )

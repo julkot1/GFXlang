@@ -26,6 +26,7 @@ enum class TokenKind {
     KwElse,
     kwFor, 
     kwExtern,
+    kwImport,
 
     // Delimiters
     LBrace,    // {

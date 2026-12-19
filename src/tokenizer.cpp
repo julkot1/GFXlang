@@ -18,6 +18,7 @@ static const std::unordered_map<std::string, TokenKind> kKeywords = {
     {KW_OR, TokenKind::Or},
     {KW_FOR, TokenKind::kwFor},
     {KW_EXTERN, TokenKind::kwExtern},
+    {KW_IMPORT, TokenKind::kwImport},
 };
 
 struct Lexer {
@@ -73,12 +74,13 @@ const char* token_kind_name(TokenKind kind) {
         case TokenKind::Or:         return "Or";
         case TokenKind::kwFor:      return "kwFor";
         case TokenKind::kwExtern:   return "kwExtern";
+        case TokenKind::kwImport:   return "kwImport";
     }
     return "Unknown";
 }
 
 static bool is_ident_start(char c) {
-    return std::isalpha(static_cast<unsigned char>(c)) || c == '_';
+    return std::isalpha(static_cast<unsigned char>(c)) || c == '_' || c == '@';
 }
 
 static bool is_ident_char(char c) {
@@ -127,6 +129,7 @@ static void skip_ignored(Lexer& lex) {
 
 static Token read_ident(Lexer& lex, int start_line, int start_col) {
     size_t start = lex.pos;
+    advance(lex);
     while (!at_end(lex) && is_ident_char(peek(lex))) advance(lex);
     std::string word = lex.src.substr(start, lex.pos - start);
     auto it = kKeywords.find(word);

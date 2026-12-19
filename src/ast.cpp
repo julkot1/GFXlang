@@ -156,6 +156,11 @@ static void print_fn(const FnDecl& fn, int indent) {
 void print_ast(const Program& prog) {
     std::cout << "Program\n";
 
+    for (const ImportDecl& imp : prog.imports) {
+        print_indent(1);
+        std::cout << "Import " << imp.alias << " (" << (imp.is_std ? "std/" : "") << imp.path << ")\n";
+    }
+
     for (const StructDecl& s : prog.structs) {
         print_indent(1);
         std::cout << "Struct " << s.name << "\n";

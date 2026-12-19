@@ -593,10 +593,52 @@ static GlobalDecl parse_global(Parser& p) {
     return g;
 }
 
+static std::string path_stem(const std::string& path) {
+    size_t slash = path.find_last_of("/\\");
+    std::string name = (slash == std::string::npos) ? path : path.substr(slash + 1);
+    size_t dot = name.find_last_of('.');
+    return (dot == std::string::npos) ? name : name.substr(0, dot);
+}
+
+static ImportDecl parse_import(Parser& p) {
+    Token kw = expect(p, TokenKind::kwImport, "'@import'");
+    ImportDecl imp;
+    imp.line = kw.line;
+
+    if (check(p, TokenKind::StringLit)) {
+        Token str = advance(p);
+        imp.path = str.text;
+        imp.alias = path_stem(str.text);
+        match(p, TokenKind::Semicolon);
+        return imp;
+    }
+
+    std::vector<std::string> segs;
+    segs.push_back(expect(p, TokenKind::Ident, "module name or string path").text);
+    while (match(p, TokenKind::ColonColon)) {
+        segs.push_back(expect(p, TokenKind::Ident, "module segment").text);
+    }
+    match(p, TokenKind::Semicolon);
+
+    imp.alias = segs.back();
+    size_t start = 0;
+    if (segs.size() >= 2 && segs[0] == "std") {
+        imp.is_std = true;
+        start = 1;
+    }
+    for (size_t i = start; i < segs.size(); i++) {
+        if (i > start) imp.path += "/";
+        imp.path += segs[i];
+    }
+    imp.path += ".gfx";
+    return imp;
+}
+
 bool parse(const std::vector<Token>& tokens, Program& out, std::vector<std::string>& errors) {
     Parser p{tokens, 0, &errors};
     while (!at_end(p)) {
         switch (peek(p).kind) {
+            case TokenKind::kwImport:   out.imports.push_back(parse_import(p)); break;
             case TokenKind::KwStruct:   out.structs.push_back(parse_struct(p)); break;
             case TokenKind::KwPipeline: out.pipelines.push_back(parse_pipeline(p)); break;
             case TokenKind::KwLet:      out.globals.push_back(parse_global(p)); break;

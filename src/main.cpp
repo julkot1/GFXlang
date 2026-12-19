@@ -1,27 +1,23 @@
 #include "ast.h"
 #include "codegen_cpu.h"
-#include "parser.h"
-#include "tokenizer.h"
+#include "loader.h"
 
 #include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <iostream>
-#include <sstream>
 #include <string>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
 
-static bool read_file(const char* path, std::string& out) {
-    std::ifstream file(path);
+static bool write_file(const std::string& path, const std::string& data) {
+    std::ofstream file(path);
     if (!file.is_open()) {
         return false;
     }
-    std::ostringstream ss;
-    ss << file.rdbuf();
-    out = ss.str();
-    return true;
+    file << data;
+    return file.good();
 }
 
 static bool link_executable(const std::string& obj_path, const std::string& out_path) {
@@ -71,30 +67,31 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    std::string source;
-    if (!read_file(input_path, source)) {
-        std::cerr << "Error: cannot open file '" << input_path << "'\n";
-        return 1;
-    }
-
-    std::vector<Token> tokens = tokenize(source);
-
-    Program program;
+    std::vector<LoadedModule> modules;
     std::vector<std::string> errors;
-    if (!parse(tokens, program, errors)) {
+    if (!load_modules(input_path, GFXC_STD_DIR, modules, errors)) {
         for (const std::string& err : errors) {
-            std::cerr << "Parse error: " << err << "\n";
+            std::cerr << "Load/Parse error: " << err << "\n";
         }
         return 1;
     }
-    print_ast(program);
+
+    if (!modules.empty()) {
+        print_ast(modules.back().ast);
+    }
 
     std::string obj_path = out_path + ".o";
     std::string ir;
-    if (!codegen_cpu(program, ir, obj_path, errors)) {
+    if (!codegen_cpu(modules, ir, obj_path, errors)) {
         for (const std::string& err : errors) {
             std::cerr << "Codegen error: " << err << "\n";
         }
+        return 1;
+    }
+
+    std::string ir_path = out_path + ".ll";
+    if (!write_file(ir_path, ir)) {
+        std::cerr << "Error: cannot write IR file '" << ir_path << "'\n";
         return 1;
     }
 
