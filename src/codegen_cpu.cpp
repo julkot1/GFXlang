@@ -399,6 +399,37 @@ static llvm::Value* emit_field_access(CpuCodegen& cg, const Expr& e) {
     return nullptr;
 }
 
+static llvm::Value* emit_binary(CpuCodegen& cg, const Expr& e) {
+    llvm::Value* lhs = emit_expr(cg, e.args[0]);
+    llvm::Value* rhs = emit_expr(cg, e.args[1]);
+    if (!lhs || !rhs) return nullptr;
+
+    switch (e.op) {
+        case BinOp::Add:
+            if (lhs->getType()->isFloatTy())   return cg.builder.CreateFAdd(lhs, rhs);
+            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateAdd(lhs, rhs);
+            break;
+        case BinOp::Sub:
+            if (lhs->getType()->isFloatTy())   return cg.builder.CreateFSub(lhs, rhs);
+            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateSub(lhs, rhs);
+            break;
+        case BinOp::Mul:
+            if (lhs->getType()->isFloatTy())   return cg.builder.CreateFMul(lhs, rhs);
+            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateMul(lhs, rhs);
+            break;
+        case BinOp::Div:
+            if (lhs->getType()->isFloatTy())   return cg.builder.CreateFDiv(lhs, rhs);
+            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateSDiv(lhs, rhs);
+            break;
+        case BinOp::Mod:
+            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateSRem(lhs, rhs);
+            break;
+    }
+
+    add_error(cg, e.line, "unsupported binary operation");
+    return nullptr;
+}
+
 static llvm::Value* emit_expr(CpuCodegen& cg, const Expr& e) {
     switch (e.kind) {
         case ExprKind::IntLit:      return llvm::ConstantInt::get(llvm::Type::getInt32Ty(cg.ctx), std::stoi(e.text));
@@ -410,6 +441,7 @@ static llvm::Value* emit_expr(CpuCodegen& cg, const Expr& e) {
         case ExprKind::Call:        return emit_call(cg, e);
         case ExprKind::StaticCall:  return emit_static_call(cg, e);
         case ExprKind::StructLit:   return emit_struct_lit(cg, e);
+        case ExprKind::Binary:      return emit_binary(cg, e);
         case ExprKind::Tuple:
         case ExprKind::Array:
             add_error(cg, e.line, "standalone tuple/array expressions are not supported in CPU codegen yet");
