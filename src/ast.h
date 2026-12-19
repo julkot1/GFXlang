@@ -22,6 +22,14 @@ enum class BinOp {
     Mul,
     Div,
     Mod,
+    Eq,
+    NotEq,
+    Lt,
+    Gt,
+    LtEq,
+    GtEq,
+    And,
+    Or,
 };
 
 enum class ExprKind {
@@ -31,6 +39,7 @@ enum class ExprKind {
     Ident,
     UnaryPlus,
     UnaryMinus,
+    UnaryNot,
     Binary,
     FieldAccess,
     Call,

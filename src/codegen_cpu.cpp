@@ -477,6 +477,8 @@ static llvm::Value* emit_binary(CpuCodegen& cg, const Expr& e) {
         case BinOp::Mod:
             if (lhs->getType()->isIntegerTy()) return cg.builder.CreateSRem(lhs, rhs);
             break;
+        default:
+            break;
     }
 
     add_error(cg, e.line, "unsupported binary operation");
@@ -489,7 +491,11 @@ static llvm::Value* emit_expr(CpuCodegen& cg, const Expr& e) {
         case ExprKind::FloatLit:    return llvm::ConstantFP::get(llvm::Type::getFloatTy(cg.ctx), std::stof(e.text));
         case ExprKind::StringLit:   return cg.builder.CreateGlobalString(e.text);
         case ExprKind::Ident:       return emit_ident(cg, e);
+        case ExprKind::UnaryPlus:   return emit_expr(cg, e.args[0]);
         case ExprKind::UnaryMinus:  return emit_unary_minus(cg, e);
+        case ExprKind::UnaryNot:
+            add_error(cg, e.line, "unary '!' codegen is not implemented yet");
+            return nullptr;
         case ExprKind::FieldAccess: return emit_field_access(cg, e);
         case ExprKind::Call:        return emit_call(cg, e);
         case ExprKind::StaticCall:  return emit_static_call(cg, e);

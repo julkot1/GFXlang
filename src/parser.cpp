@@ -112,6 +112,14 @@ static Expr parse_postfix(Parser& p);
 
 static int binary_precedence(TokenKind kind) {
     switch (kind) {
+        case TokenKind::Or:    return 1;
+        case TokenKind::And:   return 2;
+        case TokenKind::EqEq:
+        case TokenKind::NotEq: return 3;
+        case TokenKind::Lt:
+        case TokenKind::Gt:
+        case TokenKind::LtEq:
+        case TokenKind::GtEq:  return 4;
         case TokenKind::Add:
         case TokenKind::Minus: return 10;
         case TokenKind::Mul:
@@ -128,6 +136,14 @@ static BinOp token_to_binop(TokenKind kind) {
         case TokenKind::Mul:   return BinOp::Mul;
         case TokenKind::Div:   return BinOp::Div;
         case TokenKind::Mod:   return BinOp::Mod;
+        case TokenKind::EqEq:  return BinOp::Eq;
+        case TokenKind::NotEq: return BinOp::NotEq;
+        case TokenKind::Lt:    return BinOp::Lt;
+        case TokenKind::Gt:    return BinOp::Gt;
+        case TokenKind::LtEq:  return BinOp::LtEq;
+        case TokenKind::GtEq:  return BinOp::GtEq;
+        case TokenKind::And:   return BinOp::And;
+        case TokenKind::Or:    return BinOp::Or;
         default:               return BinOp::Add;
     }
 }
@@ -147,6 +163,15 @@ static Expr parse_unary(Parser& p) {
             Token op = advance(p);
             Expr e;
             e.kind = ExprKind::UnaryPlus;
+            e.text = op.text;
+            e.args.push_back(parse_unary(p));
+            e.line = op.line;
+            return e;
+        }
+        case TokenKind::Not: {
+            Token op = advance(p);
+            Expr e;
+            e.kind = ExprKind::UnaryNot;
             e.text = op.text;
             e.args.push_back(parse_unary(p));
             e.line = op.line;
@@ -239,21 +264,43 @@ static Expr parse_call(Parser& p, const Token& name) {
     return e;
 }
 
+static bool is_generic_static_call(const Parser& p) {
+    size_t i = p.pos;
+    int depth = 0;
+    while (i < p.tokens.size()) {
+        TokenKind k = p.tokens[i].kind;
+        if (k == TokenKind::Lt) {
+            depth++;
+        } else if (k == TokenKind::Gt) {
+            depth--;
+            if (depth == 0) {
+                return (i + 1 < p.tokens.size()) && p.tokens[i + 1].kind == TokenKind::ColonColon;
+            }
+        } else if (k != TokenKind::Ident && k != TokenKind::Comma &&
+                   k != TokenKind::LParen && k != TokenKind::RParen) {
+            return false;
+        }
+        i++;
+    }
+    return false;
+}
+
 static Expr parse_ident_expr(Parser& p) {
     Token name = advance(p);
     switch (peek(p).kind) {
         case TokenKind::Lt:
+            if (is_generic_static_call(p)) return parse_static_call(p, name);
+            break;
         case TokenKind::ColonColon: return parse_static_call(p, name);
         case TokenKind::LBrace:     return parse_struct_lit(p, name);
         case TokenKind::LParen:     return parse_call(p, name);
-        default: {
-            Expr e;
-            e.kind = ExprKind::Ident;
-            e.text = name.text;
-            e.line = name.line;
-            return e;
-        }
+        default:                    break;
     }
+    Expr e;
+    e.kind = ExprKind::Ident;
+    e.text = name.text;
+    e.line = name.line;
+    return e;
 }
 
 static Expr parse_paren_or_tuple(Parser& p) {

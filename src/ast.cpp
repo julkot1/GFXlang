@@ -51,6 +51,10 @@ static void print_expr(const Expr& e, int indent) {
             std::cout << "UnaryMinus\n";
             if (!e.args.empty()) print_expr(e.args[0], indent + 1);
             break;
+        case ExprKind::UnaryNot:
+            std::cout << "UnaryNot\n";
+            if (!e.args.empty()) print_expr(e.args[0], indent + 1);
+            break;
         case ExprKind::Binary:
             std::cout << "Binary(" << e.text << ")\n";
             for (const Expr& operand : e.args) print_expr(operand, indent + 1);
