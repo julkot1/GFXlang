@@ -55,6 +55,7 @@ constexpr const char* KW_IF       = "if";
 constexpr const char* KW_ELSE     = "else";
 constexpr const char* KW_AND      = "and";
 constexpr const char* KW_OR       = "or";
+constexpr const char* KW_FOR      = "for";
 
 // Pipeline stage names
 constexpr const char* STAGE_VERTEX   = "vertex";

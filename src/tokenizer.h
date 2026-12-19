@@ -24,6 +24,7 @@ enum class TokenKind {
     KwDraw,
     KwIf,
     KwElse,
+    kwFor, 
 
     // Delimiters
     LBrace,    // {
