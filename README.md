@@ -1,1 +1,1 @@
-# GFXlang - unfied language for shaders and rendering
+# GFXlang - unified language for shaders and rendering
