@@ -32,8 +32,6 @@ enum class TokenKind {
     RParen,    // )
     LBracket,  // [
     RBracket,  // ]
-    LAngle,    // <
-    RAngle,    // >
     Colon,     // :
     Comma,     // ,
     Semicolon, // ;
@@ -48,6 +46,15 @@ enum class TokenKind {
     Mul, // *
     Div, // /
     Mod, // %
+    Gt,  // >
+    Lt,  // <
+    EqEq, // ==
+    NotEq, // !=
+    GtEq, // >=
+    LtEq, // <=
+    Not, // !
+    And, // and
+    Or,  // or
 };
 
 struct Token {

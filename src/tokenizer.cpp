@@ -14,6 +14,8 @@ static const std::unordered_map<std::string, TokenKind> kKeywords = {
     {KW_DRAW, TokenKind::KwDraw},
     {KW_IF, TokenKind::KwIf},
     {KW_ELSE, TokenKind::KwElse},
+    {KW_AND, TokenKind::And},
+    {KW_OR, TokenKind::Or},
 };
 
 struct Lexer {
@@ -46,8 +48,6 @@ const char* token_kind_name(TokenKind kind) {
         case TokenKind::RParen:     return "RParen";
         case TokenKind::LBracket:   return "LBracket";
         case TokenKind::RBracket:   return "RBracket";
-        case TokenKind::LAngle:     return "LAngle";
-        case TokenKind::RAngle:     return "RAngle";
         case TokenKind::Colon:      return "Colon";
         case TokenKind::Comma:      return "Comma";
         case TokenKind::Semicolon:  return "Semicolon";
@@ -60,6 +60,15 @@ const char* token_kind_name(TokenKind kind) {
         case TokenKind::Mul:        return "Mul";
         case TokenKind::Div:        return "Div";
         case TokenKind::Mod:        return "Mod";
+        case TokenKind::Gt:         return "Gt";
+        case TokenKind::Lt:         return "Lt";
+        case TokenKind::EqEq:       return "EqEq";
+        case TokenKind::NotEq:      return "NotEq";
+        case TokenKind::GtEq:       return "GtEq";
+        case TokenKind::LtEq:       return "LtEq";
+        case TokenKind::Not:        return "Not";
+        case TokenKind::And:        return "And";
+        case TokenKind::Or:         return "Or";
     }
     return "Unknown";
 }
@@ -150,34 +159,44 @@ static Token read_string(Lexer& lex, int start_line, int start_col) {
     return {TokenKind::Unknown, val, start_line, start_col};
 }
 
+
 static Token read_symbol(Lexer& lex, int start_line, int start_col) {
     char c = advance(lex);
-    if (c == '-' && peek(lex) == '>') { advance(lex); return {TokenKind::Arrow, "->", start_line, start_col}; }
-    if (c == ':' && peek(lex) == ':') { advance(lex); return {TokenKind::ColonColon, "::", start_line, start_col}; }
-
-    TokenKind kind = TokenKind::Unknown;
     switch (c) {
-        case '{': kind = TokenKind::LBrace;    break;
-        case '}': kind = TokenKind::RBrace;    break;
-        case '(': kind = TokenKind::LParen;    break;
-        case ')': kind = TokenKind::RParen;    break;
-        case '[': kind = TokenKind::LBracket;  break;
-        case ']': kind = TokenKind::RBracket;  break;
-        case '<': kind = TokenKind::LAngle;    break;
-        case '>': kind = TokenKind::RAngle;    break;
-        case ':': kind = TokenKind::Colon;     break;
-        case ',': kind = TokenKind::Comma;     break;
-        case ';': kind = TokenKind::Semicolon; break;
-        case '.': kind = TokenKind::Dot;       break;
-        case '=': kind = TokenKind::Eq;        break;
-        case '-': kind = TokenKind::Minus;     break;
-        case '+': kind = TokenKind::Add;       break;
-        case '*': kind = TokenKind::Mul;       break;
-        case '/': kind = TokenKind::Div;       break;
-        case '%': kind = TokenKind::Mod;       break;
-        default:  kind = TokenKind::Unknown;   break;
+        case '{': return {TokenKind::LBrace,    "{", start_line, start_col};
+        case '}': return {TokenKind::RBrace,    "}", start_line, start_col};
+        case '(': return {TokenKind::LParen,    "(", start_line, start_col};
+        case ')': return {TokenKind::RParen,    ")", start_line, start_col};
+        case '[': return {TokenKind::LBracket,  "[", start_line, start_col};
+        case ']': return {TokenKind::RBracket,  "]", start_line, start_col};
+        case ',': return {TokenKind::Comma,     ",", start_line, start_col};
+        case ';': return {TokenKind::Semicolon, ";", start_line, start_col};
+        case '.': return {TokenKind::Dot,       ".", start_line, start_col};
+        case '+': return {TokenKind::Add,       "+", start_line, start_col};
+        case '*': return {TokenKind::Mul,       "*", start_line, start_col};
+        case '/': return {TokenKind::Div,       "/", start_line, start_col};
+        case '%': return {TokenKind::Mod,       "%", start_line, start_col};
+        case '-':
+            if (peek(lex) == '>') { advance(lex); return {TokenKind::Arrow, "->", start_line, start_col}; }
+            return {TokenKind::Minus, "-", start_line, start_col};
+        case ':':
+            if (peek(lex) == ':') { advance(lex); return {TokenKind::ColonColon, "::", start_line, start_col}; }
+            return {TokenKind::Colon, ":", start_line, start_col};
+        case '=':
+            if (peek(lex) == '=') { advance(lex); return {TokenKind::EqEq, "==", start_line, start_col}; }
+            return {TokenKind::Eq, "=", start_line, start_col};
+        case '!':
+            if (peek(lex) == '=') { advance(lex); return {TokenKind::NotEq, "!=", start_line, start_col}; }
+            return {TokenKind::Not, "!", start_line, start_col};
+        case '>':
+            if (peek(lex) == '=') { advance(lex); return {TokenKind::GtEq, ">=", start_line, start_col}; }
+            return {TokenKind::Gt, ">", start_line, start_col};
+        case '<':
+            if (peek(lex) == '=') { advance(lex); return {TokenKind::LtEq, "<=", start_line, start_col}; }
+            return {TokenKind::Lt, "<", start_line, start_col};
+        default:
+            return {TokenKind::Unknown, std::string(1, c), start_line, start_col};
     }
-    return {kind, std::string(1, c), start_line, start_col};
 }
 
 static Token next_token(Lexer& lex) {

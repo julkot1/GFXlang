@@ -93,8 +93,8 @@ static Type parse_type(Parser& p) {
     Token name = expect(p, TokenKind::Ident, "type name");
     t.name = name.text;
     t.kind = parse_type_kind(name.text);
-    if (match(p, TokenKind::LAngle)) {
-        t.params = parse_type_list(p, TokenKind::RAngle, "'>'");
+    if (match(p, TokenKind::Lt)) {
+        t.params = parse_type_list(p, TokenKind::Gt, "'>'");
     }
     return t;
 }
@@ -194,8 +194,8 @@ static Expr parse_static_call(Parser& p, const Token& name) {
     Type receiver;
     receiver.name = name.text;
     receiver.kind = parse_type_kind(name.text);
-    if (match(p, TokenKind::LAngle)) {
-        receiver.params = parse_type_list(p, TokenKind::RAngle, "'>'");
+    if (match(p, TokenKind::Lt)) {
+        receiver.params = parse_type_list(p, TokenKind::Gt, "'>'");
     }
 
     expect(p, TokenKind::ColonColon, "'::'");
@@ -242,7 +242,7 @@ static Expr parse_call(Parser& p, const Token& name) {
 static Expr parse_ident_expr(Parser& p) {
     Token name = advance(p);
     switch (peek(p).kind) {
-        case TokenKind::LAngle:
+        case TokenKind::Lt:
         case TokenKind::ColonColon: return parse_static_call(p, name);
         case TokenKind::LBrace:     return parse_struct_lit(p, name);
         case TokenKind::LParen:     return parse_call(p, name);
