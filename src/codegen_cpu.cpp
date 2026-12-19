@@ -47,6 +47,8 @@ struct CpuCodegen {
 
     std::vector<std::string>* errors = nullptr;
 
+    bool no_gfx = false;
+
     CpuCodegen() : mod("gfxlang_cpu", ctx), builder(ctx) {}
 };
 
@@ -154,8 +156,8 @@ static llvm::Type* lower_type(CpuCodegen& cg, const Type& t, int line) {
     return nullptr;
 }
 
-static std::string mangle_fn_name(const std::string& name) {
-    if (name == INIT_FUNC_NAME_CODE) return INIT_FUNC_NAME;
+static std::string mangle_fn_name(const std::string& name, bool no_gfx) {
+    if (name == INIT_FUNC_NAME_CODE) return no_gfx ? "main" : INIT_FUNC_NAME;
     if (name == LOOP_FUNC_NAME_CODE) return LOOP_FUNC_NAME;
     return name;
 }
@@ -756,7 +758,7 @@ static void emit_functions(CpuCodegen& cg, const std::vector<LoadedModule>& modu
 
             std::string llvm_name = fn.is_extenrnal
                                         ? fn.name
-                                        : (m.id.empty() ? mangle_fn_name(fn.name) : (m.id + "__" + fn.name));
+                                        : (m.id.empty() ? mangle_fn_name(fn.name, cg.no_gfx) : (m.id + "__" + fn.name));
             llvm::Function* llvm_fn = fn.is_extenrnal ? cg.mod.getFunction(llvm_name) : nullptr;
             if (!llvm_fn) {
                 auto* fn_ty = llvm::FunctionType::get(ret_ty, param_types, false);
@@ -768,6 +770,7 @@ static void emit_functions(CpuCodegen& cg, const std::vector<LoadedModule>& modu
     }
 
     for (const LoadedModule& m : modules) {
+        if (m.is_std) continue;
         cg.current_mod = &m;
         for (const FnDecl& fn : m.ast.functions) {
             if (fn.is_extenrnal) continue;
@@ -852,14 +855,17 @@ static bool emit_object_file(llvm::Module& mod, llvm::TargetMachine* tm,
 bool codegen_cpu(const std::vector<LoadedModule>& modules,
                  std::string& ir_out,
                  const std::string& obj_path,
-                 std::vector<std::string>& errors) {
+                 std::vector<std::string>& errors, 
+                 bool no_gfx) {
     CpuCodegen cg;
     cg.errors = &errors;
-
+    cg.no_gfx = no_gfx;
     llvm::TargetMachine* tm = setup_native_target(cg);
     if (!tm) return false;
 
-    declare_runtime(cg);
+    if(!cg.no_gfx) {
+        declare_runtime(cg);
+    }
     emit_structs(cg, modules);
     emit_globals(cg, modules);
     emit_functions(cg, modules);

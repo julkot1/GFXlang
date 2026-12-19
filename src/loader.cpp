@@ -38,20 +38,28 @@ static std::string alloc_module_id(Loader& l, const std::string& preferred) {
     return id;
 }
 
-static fs::path resolve_import_path(const Loader& l, const fs::path& current_file, const ImportDecl& imp) {
+static fs::path resolve_import_path(const Loader& l, const fs::path& current_file,
+                                    const ImportDecl& imp, bool& resolved_in_std) {
     if (imp.is_std) {
+        resolved_in_std = true;
         return fs::path(l.std_dir) / imp.path;
     }
     fs::path local = current_file.parent_path() / imp.path;
-    if (fs::exists(local)) return local;
-
+    if (fs::exists(local)) {
+        resolved_in_std = false;
+        return local;
+    }
     fs::path in_std = fs::path(l.std_dir) / imp.path;
-    if (fs::exists(in_std)) return in_std;
-
+    if (fs::exists(in_std)) {
+        resolved_in_std = true;
+        return in_std;
+    }
+    resolved_in_std = false;
     return local;
 }
 
-static std::string load_one(Loader& l, const fs::path& file_path, const std::string& preferred_id) {
+static std::string load_one(Loader& l, const fs::path& file_path,
+                            const std::string& preferred_id, bool is_std_import) {
     std::error_code ec;
     fs::path canon_path = fs::weakly_canonical(file_path, ec);
     std::string key = ec ? file_path.string() : canon_path.string();
@@ -89,11 +97,13 @@ static std::string load_one(Loader& l, const fs::path& file_path, const std::str
     LoadedModule mod;
     mod.id = mod_id;
     mod.filepath = key;
+    mod.is_std = is_std_import;
     mod.ast = prog;
 
     for (const ImportDecl& imp : prog.imports) {
-        fs::path target = resolve_import_path(l, key, imp);
-        std::string target_id = load_one(l, target, imp.alias);
+        bool target_is_std = false;
+        fs::path target = resolve_import_path(l, key, imp, target_is_std);
+        std::string target_id = load_one(l, target, imp.alias, target_is_std);
         if (!target_id.empty()) {
             mod.imports[imp.alias] = target_id;
         }
@@ -106,6 +116,7 @@ static std::string load_one(Loader& l, const fs::path& file_path, const std::str
 
 bool load_modules(const std::string& entry_path,
                   const std::string& std_dir,
+                  const std::string& root_mod_id,
                   std::vector<LoadedModule>& out,
                   std::vector<std::string>& errors) {
     Loader l;
@@ -113,6 +124,6 @@ bool load_modules(const std::string& entry_path,
     l.out = &out;
     l.errors = &errors;
 
-    load_one(l, fs::path(entry_path), "");
+    load_one(l, fs::path(entry_path), root_mod_id, false);
     return errors.empty();
 }

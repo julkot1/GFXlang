@@ -1,0 +1,22 @@
+extern fn puts(s: string) -> int;
+extern fn putchar(c: int) -> int;
+
+fn print_str(s: string) {
+    puts(s);
+}
+
+fn print_int_rec(n: int) {
+    if (n >= 10) {
+        print_int_rec(n / 10);
+    }
+    putchar(48 + n % 10);
+}
+
+fn print_int(n: int) {
+    if (n < 0) {
+        putchar(45);
+        n = -n;
+    }
+    print_int_rec(n);
+    putchar(10);
+}

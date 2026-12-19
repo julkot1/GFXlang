@@ -89,4 +89,29 @@ add_dependencies(gfxc gfx_runtime)
 target_compile_definitions(gfxc PRIVATE
     GFXC_RUNTIME_LIB="$<TARGET_FILE:gfx_runtime>"
     GFXC_STD_DIR="${CMAKE_CURRENT_SOURCE_DIR}/std"
+    GFXC_STD_LIB="${CMAKE_CURRENT_BINARY_DIR}/libgfx_std.so"
+    GFXC_STD_LIB_DIR="${CMAKE_CURRENT_BINARY_DIR}"
 )
+
+# Precompile std/*.gfx modules into libgfx_std.so
+set(GFX_STD_MODULES io)
+set(GFX_STD_OBJS "")
+foreach(MOD ${GFX_STD_MODULES})
+    set(STD_OBJ "${CMAKE_CURRENT_BINARY_DIR}/std_${MOD}.o")
+    add_custom_command(
+        OUTPUT "${STD_OBJ}"
+        COMMAND $<TARGET_FILE:gfxc> -c --module ${MOD} "${CMAKE_CURRENT_SOURCE_DIR}/std/${MOD}.gfx" -o "${STD_OBJ}"
+        DEPENDS gfxc "${CMAKE_CURRENT_SOURCE_DIR}/std/${MOD}.gfx"
+        COMMENT "Compiling std::${MOD}"
+    )
+    list(APPEND GFX_STD_OBJS "${STD_OBJ}")
+endforeach()
+
+set(GFX_STD_SO "${CMAKE_CURRENT_BINARY_DIR}/libgfx_std.so")
+add_custom_command(
+    OUTPUT "${GFX_STD_SO}"
+    COMMAND ${CMAKE_C_COMPILER} -shared ${GFX_STD_OBJS} -o "${GFX_STD_SO}"
+    DEPENDS ${GFX_STD_OBJS}
+    COMMENT "Linking libgfx_std.so"
+)
+add_custom_target(gfx_std ALL DEPENDS "${GFX_STD_SO}")

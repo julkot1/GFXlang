@@ -11,6 +11,12 @@
 #include <unistd.h>
 #include <vector>
 
+enum class OutputKind {
+    Executable,
+    Object,
+    SharedLib,
+};
+
 static bool write_file(const std::string& path, const std::string& data) {
     std::ofstream file(path);
     if (!file.is_open()) {
@@ -20,25 +26,14 @@ static bool write_file(const std::string& path, const std::string& data) {
     return file.good();
 }
 
-static bool link_executable(const std::string& obj_path, const std::string& out_path) {
-    const char* args[] = {
-        "cc",
-        obj_path.c_str(),
-        GFXC_RUNTIME_LIB,
-        "-lX11",
-        "-lepoxy",
-        "-o",
-        out_path.c_str(),
-        nullptr
-    };
-
+static bool run_cc(const std::vector<const char*>& args) {
     pid_t pid = fork();
     if (pid < 0) {
         std::cerr << "Link error: fork failed\n";
         return false;
     }
     if (pid == 0) {
-        execvp("cc", const_cast<char* const*>(args));
+        execvp("cc", const_cast<char* const*>(args.data()));
         _exit(127);
     }
 
@@ -50,26 +45,88 @@ static bool link_executable(const std::string& obj_path, const std::string& out_
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
+static bool link_executable(const std::string& obj_path, const std::string& out_path, bool link_std) {
+    std::vector<const char*> args = {
+        "cc",
+        obj_path.c_str(),
+        GFXC_RUNTIME_LIB,
+    };
+    if (link_std) {
+        args.push_back(GFXC_STD_LIB);
+        args.push_back("-Wl,-rpath," GFXC_STD_LIB_DIR);
+    }
+    args.push_back("-lX11");
+    args.push_back("-lepoxy");
+    args.push_back("-o");
+    args.push_back(out_path.c_str());
+    args.push_back(nullptr);
+    return run_cc(args);
+}
+
+static bool link_shared(const std::string& obj_path, const std::string& out_path, bool link_std) {
+    std::vector<const char*> args = {
+        "cc",
+        "-shared",
+        obj_path.c_str(),
+    };
+    if (link_std) {
+        args.push_back(GFXC_STD_LIB);
+        args.push_back("-Wl,-rpath," GFXC_STD_LIB_DIR);
+    }
+    args.push_back("-o");
+    args.push_back(out_path.c_str());
+    args.push_back(nullptr);
+    return run_cc(args);
+}
+
+static std::string default_output_path(OutputKind kind) {
+    switch (kind) {
+        case OutputKind::Executable: return "a.out";
+        case OutputKind::Object:     return "a.o";
+        case OutputKind::SharedLib:  return "a.so";
+    }
+    return "a.out";
+}
+
 int main(int argc, char** argv) {
     const char* input_path = nullptr;
-    std::string out_path = "a.out";
+    std::string out_path;
+    std::string root_mod_id;
+    OutputKind out_kind = OutputKind::Executable;
+    bool no_gfx = false;
 
     for (int i = 1; i < argc; i++) {
         if (std::strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
             out_path = argv[++i];
-        } else {
+        } else if (std::strcmp(argv[i], "--module") == 0 && i + 1 < argc) {
+            root_mod_id = argv[++i];
+        } else if (std::strcmp(argv[i], "-c") == 0) {
+            out_kind = OutputKind::Object;
+        } else if (std::strcmp(argv[i], "-shared") == 0) {
+            out_kind = OutputKind::SharedLib;
+        }
+        else if (std::strcmp(argv[i], "--no-gfx") == 0) {
+            no_gfx = true;
+        } else if (argv[i][0] == '-') {
+            std::cerr << "Unknown option: " << argv[i] << "\n";
+            return 1;
+        } 
+        else {
             input_path = argv[i];
         }
     }
 
     if (!input_path) {
-        std::cerr << "Usage: gfxc [-o out] <file.gfx>\n";
+        std::cerr << "Usage: gfxc [-c|-shared] [--module name] [-o out] <file.gfx>\n";
         return 1;
+    }
+    if (out_path.empty()) {
+        out_path = default_output_path(out_kind);
     }
 
     std::vector<LoadedModule> modules;
     std::vector<std::string> errors;
-    if (!load_modules(input_path, GFXC_STD_DIR, modules, errors)) {
+    if (!load_modules(input_path, GFXC_STD_DIR, root_mod_id, modules, errors)) {
         for (const std::string& err : errors) {
             std::cerr << "Load/Parse error: " << err << "\n";
         }
@@ -80,9 +137,17 @@ int main(int argc, char** argv) {
         print_ast(modules.back().ast);
     }
 
-    std::string obj_path = out_path + ".o";
+    bool uses_std = false;
+    for (const LoadedModule& m : modules) {
+        if (m.is_std) {
+            uses_std = true;
+            break;
+        }
+    }
+
+    std::string obj_path = (out_kind == OutputKind::Object) ? out_path : (out_path + ".o");
     std::string ir;
-    if (!codegen_cpu(modules, ir, obj_path, errors)) {
+    if (!codegen_cpu(modules, ir, obj_path, errors, no_gfx)) {
         for (const std::string& err : errors) {
             std::cerr << "Codegen error: " << err << "\n";
         }
@@ -95,7 +160,14 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    bool linked = link_executable(obj_path, out_path);
+    if (out_kind == OutputKind::Object) {
+        std::cout << "Built " << out_path << "\n";
+        return 0;
+    }
+
+    bool linked = (out_kind == OutputKind::SharedLib)
+                      ? link_shared(obj_path, out_path, uses_std)
+                      : link_executable(obj_path, out_path, uses_std);
     std::remove(obj_path.c_str());
     if (!linked) {
         std::cerr << "Error: linking failed\n";
