@@ -140,7 +140,7 @@ static void print_stmt(const Stmt& s, int indent) {
 
 static void print_fn(const FnDecl& fn, int indent) {
     print_indent(indent);
-    std::cout << "Fn " << fn.name << "(";
+    std::cout << (fn.is_extenrnal ? "ExternFn " : "Fn ") << fn.name << "(";
     for (size_t i = 0; i < fn.params.size(); i++) {
         if (i > 0) std::cout << ", ";
         std::cout << fn.params[i].name << ": " << format_type(fn.params[i].type);

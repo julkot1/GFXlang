@@ -520,12 +520,14 @@ static StructDecl parse_struct(Parser& p) {
 }
 
 static FnDecl parse_fn(Parser& p) {
+    bool is_extern = match(p, TokenKind::kwExtern);
     Token kw = expect(p, TokenKind::KwFn, "'fn'");
     Token name = expect(p, TokenKind::Ident, "function name");
 
     FnDecl fn;
     fn.name = name.text;
     fn.line = kw.line;
+    fn.is_extenrnal = is_extern;
     if (match(p, TokenKind::LParen)) {
         fn.params = parse_field_list(p, TokenKind::RParen, "')'");
     }
@@ -534,11 +536,12 @@ static FnDecl parse_fn(Parser& p) {
         fn.return_type = parse_type(p);
     }
 
-    expect(p, TokenKind::LBrace, "'{'");
-    while (!check(p, TokenKind::RBrace) && !at_end(p)) {
-        fn.body.push_back(parse_stmt(p));
+    if (fn.is_extenrnal) {
+        expect(p, TokenKind::Semicolon, "';'");
+        return fn;
     }
-    expect(p, TokenKind::RBrace, "'}'");
+
+    fn.body = parse_block(p);
     return fn;
 }
 
@@ -597,6 +600,7 @@ bool parse(const std::vector<Token>& tokens, Program& out, std::vector<std::stri
             case TokenKind::KwStruct:   out.structs.push_back(parse_struct(p)); break;
             case TokenKind::KwPipeline: out.pipelines.push_back(parse_pipeline(p)); break;
             case TokenKind::KwLet:      out.globals.push_back(parse_global(p)); break;
+            case TokenKind::kwExtern:
             case TokenKind::KwFn:       out.functions.push_back(parse_fn(p)); break;
             default:
                 add_error(p, peek(p), "unexpected top-level token");

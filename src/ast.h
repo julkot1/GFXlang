@@ -98,6 +98,7 @@ struct FnDecl {
     Type return_type;
     std::vector<Stmt> body;
     int line = 0;
+    bool is_extenrnal = false; // true if the function is declared with 'extern' keyword
 };
 
 struct PipelineDecl {

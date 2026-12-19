@@ -725,13 +725,15 @@ static void emit_functions(CpuCodegen& cg, const Program& prog) {
             param_types.push_back(pt);
         }
 
+        std::string llvm_name = fn.is_extenrnal ? fn.name : mangle_fn_name(fn.name);
         auto* fn_ty = llvm::FunctionType::get(ret_ty, param_types, false);
         auto* llvm_fn = llvm::Function::Create(
-            fn_ty, llvm::Function::ExternalLinkage, mangle_fn_name(fn.name), cg.mod);
+            fn_ty, llvm::Function::ExternalLinkage, llvm_name, cg.mod);
         cg.functions[fn.name] = llvm_fn;
     }
 
     for (const FnDecl& fn : prog.functions) {
+        if (fn.is_extenrnal) continue;
         auto it = cg.functions.find(fn.name);
         if (it == cg.functions.end()) continue;
         llvm::Function* llvm_fn = it->second;
