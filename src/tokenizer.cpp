@@ -1,16 +1,17 @@
 #include "tokenizer.h"
+#include "types.h"
 
 #include <cctype>
 #include <unordered_map>
 
 static const std::unordered_map<std::string, TokenKind> kKeywords = {
-    {"struct", TokenKind::KwStruct},
-    {"pipeline", TokenKind::KwPipeline},
-    {"input", TokenKind::KwInput},
-    {"fn", TokenKind::KwFn},
-    {"return", TokenKind::KwReturn},
-    {"let", TokenKind::KwLet},
-    {"draw", TokenKind::KwDraw},
+    {KW_STRUCT, TokenKind::KwStruct},
+    {KW_PIPELINE, TokenKind::KwPipeline},
+    {KW_INPUT, TokenKind::KwInput},
+    {KW_FN, TokenKind::KwFn},
+    {KW_RETURN, TokenKind::KwReturn},
+    {KW_LET, TokenKind::KwLet},
+    {KW_DRAW, TokenKind::KwDraw},
 };
 
 struct Lexer {

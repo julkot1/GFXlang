@@ -52,7 +52,7 @@ static Expr parse_expr(Parser& p);
 static Type parse_type(Parser& p) {
     Type t;
     if (match(p, TokenKind::LParen)) {
-        t.is_tuple = true;
+        t.kind = TypeKind::Tuple;
         while (!check(p, TokenKind::RParen) && !at_end(p)) {
             t.params.push_back(parse_type(p));
             if (!match(p, TokenKind::Comma)) break;
@@ -63,6 +63,7 @@ static Type parse_type(Parser& p) {
 
     Token name = expect(p, TokenKind::Ident, "type name");
     t.name = name.text;
+    t.kind = parse_type_kind(name.text);
 
     if (match(p, TokenKind::LAngle)) {
         while (!check(p, TokenKind::RAngle) && !at_end(p)) {
@@ -110,6 +111,7 @@ static Expr parse_ident_expr(Parser& p) {
     if (check(p, TokenKind::LAngle) || check(p, TokenKind::ColonColon)) {
         Type receiver;
         receiver.name = name.text;
+        receiver.kind = parse_type_kind(name.text);
         if (match(p, TokenKind::LAngle)) {
             while (!check(p, TokenKind::RAngle) && !at_end(p)) {
                 receiver.params.push_back(parse_type(p));

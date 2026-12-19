@@ -7,7 +7,7 @@ static void print_indent(int n) {
 }
 
 static std::string format_type(const Type& t) {
-    if (t.is_tuple) {
+    if (t.kind == TypeKind::Tuple) {
         std::string s = "(";
         for (size_t i = 0; i < t.params.size(); i++) {
             if (i > 0) s += ", ";

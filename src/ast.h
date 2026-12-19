@@ -2,10 +2,11 @@
 
 #include <string>
 #include <vector>
+#include "types.h"
 
 struct Type {
-    bool is_tuple = false;
     std::string name;
+    TypeKind kind = TypeKind::Void;
     std::vector<Type> params; // generic args (<Vertex>) or tuple elements ((vec4, vec3))
 };
 
