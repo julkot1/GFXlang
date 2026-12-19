@@ -67,6 +67,7 @@ enum class StmtKind {
     Expr,
     If,
     Else,
+    For,
 };
 
 struct Stmt {
@@ -75,9 +76,11 @@ struct Stmt {
     bool has_type = false;
     Type type;                     // optional type for Let
     bool has_expr = false;
-    Expr expr;                     // value for Return/Let/Assign/Expr or condition for If
+    Expr expr;                     // value for Return/Let/Assign/Expr or condition for If/For
     std::vector<Expr> args;        // arguments for Draw
-    std::vector<Stmt> then_body;   // body for If
+    std::vector<Stmt> init_stmt;   // optional init stmt for For
+    std::vector<Stmt> step_stmt;   // optional step stmt for For
+    std::vector<Stmt> then_body;   // body for If/For
     std::vector<Stmt> else_body;   // optional else / else-if body for If
     int line = 0;
 };

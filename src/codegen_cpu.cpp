@@ -653,6 +653,9 @@ static void emit_stmt(CpuCodegen& cg, const Stmt& st) {
         case StmtKind::Expr:   if (st.has_expr) emit_expr(cg, st.expr); break;
         case StmtKind::If:     emit_if(cg, st); break;
         case StmtKind::Else:   break;
+        case StmtKind::For:
+            add_error(cg, st.line, "for loop codegen is not implemented yet");
+            break;
     }
 }
 

@@ -128,6 +128,13 @@ static void print_stmt(const Stmt& s, int indent) {
         case StmtKind::Else:
             std::cout << "Else\n";
             break;
+        case StmtKind::For:
+            std::cout << "For\n";
+            for (const Stmt& st : s.init_stmt) print_stmt(st, indent + 1);
+            if (s.has_expr) print_expr(s.expr, indent + 1);
+            for (const Stmt& st : s.step_stmt) print_stmt(st, indent + 1);
+            for (const Stmt& st : s.then_body) print_stmt(st, indent + 1);
+            break;
     }
 }
 

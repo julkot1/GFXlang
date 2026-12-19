@@ -407,7 +407,7 @@ static Stmt parse_draw(Parser& p) {
     return s;
 }
 
-static Stmt parse_assign_or_expr(Parser& p) {
+static Stmt parse_assign_or_expr(Parser& p, bool require_semi = true) {
     if (check(p, TokenKind::Ident) && peek_next(p).kind == TokenKind::Eq) {
         Token name = advance(p);
         advance(p); // '='
@@ -417,7 +417,7 @@ static Stmt parse_assign_or_expr(Parser& p) {
         s.has_expr = true;
         s.expr = parse_expr(p);
         s.line = name.line;
-        expect(p, TokenKind::Semicolon, "';'");
+        if (require_semi) expect(p, TokenKind::Semicolon, "';'");
         return s;
     }
 
@@ -426,7 +426,7 @@ static Stmt parse_assign_or_expr(Parser& p) {
     s.line = peek(p).line;
     s.has_expr = true;
     s.expr = parse_expr(p);
-    expect(p, TokenKind::Semicolon, "';'");
+    if (require_semi) expect(p, TokenKind::Semicolon, "';'");
     return s;
 }
 
@@ -459,12 +459,44 @@ static Stmt parse_if(Parser& p) {
 }
 
 
+static Stmt parse_for(Parser& p) {
+    Token kw = advance(p);
+    Stmt s;
+    s.kind = StmtKind::For;
+    s.line = kw.line;
+
+    expect(p, TokenKind::LParen, "'('");
+
+    if (!match(p, TokenKind::Semicolon)) {
+        if (check(p, TokenKind::KwLet)) {
+            s.init_stmt.push_back(parse_let(p));
+        } else {
+            s.init_stmt.push_back(parse_assign_or_expr(p, true));
+        }
+    }
+
+    if (!check(p, TokenKind::Semicolon)) {
+        s.has_expr = true;
+        s.expr = parse_expr(p);
+    }
+    expect(p, TokenKind::Semicolon, "';'");
+
+    if (!check(p, TokenKind::RParen)) {
+        s.step_stmt.push_back(parse_assign_or_expr(p, false));
+    }
+    expect(p, TokenKind::RParen, "')'");
+
+    s.then_body = parse_block(p);
+    return s;
+}
+
 static Stmt parse_stmt(Parser& p) {
     switch (peek(p).kind) {
         case TokenKind::KwReturn: return parse_return(p);
         case TokenKind::KwLet:    return parse_let(p);
         case TokenKind::KwDraw:   return parse_draw(p);
         case TokenKind::KwIf:     return parse_if(p);
+        case TokenKind::kwFor:    return parse_for(p);
         case TokenKind::KwElse:
             add_error(p, peek(p), "unexpected 'else' without matching 'if'");
             advance(p);
