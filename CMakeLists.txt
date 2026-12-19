@@ -2,6 +2,8 @@ cmake_minimum_required(VERSION 3.20)
 
 project(GFXlang VERSION 0.1.0 LANGUAGES C CXX)
 
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -21,6 +23,8 @@ add_executable(gfxc
     src/tokenizer.cpp
     src/ast.cpp
     src/parser.cpp
+    src/codegen_cpu.cpp
+    src/types.h
 )
 
 target_include_directories(gfxc PRIVATE
@@ -56,3 +60,28 @@ else()
     )
     target_link_libraries(gfxc PRIVATE ${LLVM_LIBS})
 endif()
+
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11)
+pkg_check_modules(EPOXY REQUIRED IMPORTED_TARGET epoxy)
+
+add_library(gfx_runtime STATIC
+    runtime/gfx_runtime.c
+)
+target_include_directories(gfx_runtime PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/runtime
+)
+if(MSVC)
+    target_compile_options(gfx_runtime PRIVATE /W4)
+else()
+    target_compile_options(gfx_runtime PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+target_link_libraries(gfx_runtime PUBLIC
+    PkgConfig::X11
+    PkgConfig::EPOXY
+)
+
+add_dependencies(gfxc gfx_runtime)
+target_compile_definitions(gfxc PRIVATE
+    GFXC_RUNTIME_LIB="$<TARGET_FILE:gfx_runtime>"
+)

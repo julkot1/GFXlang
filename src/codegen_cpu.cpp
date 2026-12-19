@@ -1,0 +1,576 @@
+#include "codegen_cpu.h"
+
+#include <llvm/IR/Constants.h>
+#include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/LLVMContext.h>
+#include <llvm/IR/LegacyPassManager.h>
+#include <llvm/IR/Module.h>
+#include <llvm/IR/Verifier.h>
+#include <llvm/MC/TargetRegistry.h>
+#include <llvm/Support/FileSystem.h>
+#include <llvm/Support/TargetSelect.h>
+#include <llvm/Support/raw_ostream.h>
+#include <llvm/Target/TargetMachine.h>
+#include <llvm/Target/TargetOptions.h>
+#include <llvm/TargetParser/Host.h>
+#include <llvm/TargetParser/Triple.h>
+#include "types.h"
+#include <unordered_map>
+
+struct VarSlot {
+    llvm::Value* ptr = nullptr;
+    llvm::Type* type = nullptr;
+};
+
+struct CpuCodegen {
+    llvm::LLVMContext ctx;
+    llvm::Module mod;
+    llvm::IRBuilder<> builder;
+
+    std::unordered_map<std::string, llvm::StructType*> structs;
+    std::unordered_map<std::string, const StructDecl*> struct_decls;
+    std::unordered_map<std::string, VarSlot> globals;
+    std::unordered_map<std::string, VarSlot> locals;
+    std::unordered_map<std::string, llvm::Function*> functions;
+
+    llvm::Function* rt_window = nullptr;
+    llvm::Function* rt_clear = nullptr;
+    llvm::Function* rt_create_buffer = nullptr;
+    llvm::Function* rt_draw = nullptr;
+
+    std::vector<std::string>* errors = nullptr;
+
+    CpuCodegen() : mod("gfxlang_cpu", ctx), builder(ctx) {}
+};
+
+static void add_error(CpuCodegen& cg, int line, const std::string& msg) {
+    cg.errors->push_back("line " + std::to_string(line) + ": " + msg);
+}
+
+static llvm::Type* lower_type(CpuCodegen& cg, const Type& t, int line) {
+
+    switch(t.kind)
+    {
+        case TypeKind::Int: return llvm::Type::getInt32Ty(cg.ctx);
+        case TypeKind::Float: return llvm::Type::getFloatTy(cg.ctx);
+        case TypeKind::Bool: return llvm::Type::getInt1Ty(cg.ctx);
+        case TypeKind::String: return llvm::PointerType::getUnqual(cg.ctx);
+        case TypeKind::Void: return llvm::Type::getVoidTy(cg.ctx);
+        case TypeKind::Vector2: return llvm::ArrayType::get(llvm::Type::getFloatTy(cg.ctx), 2);
+        case TypeKind::Vector3: return llvm::ArrayType::get(llvm::Type::getFloatTy(cg.ctx), 3);
+        case TypeKind::Vector4: return llvm::ArrayType::get(llvm::Type::getFloatTy(cg.ctx), 4);
+        case TypeKind::Matrix2: return llvm::ArrayType::get(llvm::ArrayType::get(llvm::Type::getFloatTy(cg.ctx), 2), 2);
+        case TypeKind::Matrix3: return llvm::ArrayType::get(llvm::ArrayType::get(llvm::Type::getFloatTy(cg.ctx), 3), 3);
+        case TypeKind::Matrix4: return llvm::ArrayType::get(llvm::ArrayType::get(llvm::Type::getFloatTy(cg.ctx), 4), 4);
+        case TypeKind::Buffer: return llvm::Type::getInt32Ty(cg.ctx); // opaque GPU handle
+        default: break;
+    }
+    if (t.kind == TypeKind::Tuple) {
+        std::vector<llvm::Type*> elems;
+        for (const Type& elem : t.params) {
+            llvm::Type* lt = lower_type(cg, elem, line);
+            if (!lt) return nullptr;
+            elems.push_back(lt);
+        }
+        return llvm::StructType::get(cg.ctx, elems);
+    }
+    else if (t.name.empty()) return llvm::Type::getVoidTy(cg.ctx);
+
+    auto it = cg.structs.find(t.name);
+    if (it != cg.structs.end()) return it->second;
+
+    add_error(cg, line, "unknown type '" + t.name + "'");
+    return nullptr;
+}
+
+static std::string mangle_fn_name(const std::string& name) {
+    if (name ==  INIT_FUNC_NAME_CODE) return  INIT_FUNC_NAME;
+    if (name == LOOP_FUNC_NAME_CODE) return  LOOP_FUNC_NAME;
+    return name;
+}
+
+static void declare_runtime(CpuCodegen& cg) {
+    llvm::Type* void_ty = llvm::Type::getVoidTy(cg.ctx);
+    llvm::Type* i32_ty  = llvm::Type::getInt32Ty(cg.ctx);
+    llvm::Type* i64_ty  = llvm::Type::getInt64Ty(cg.ctx);
+    llvm::Type* f32_ty  = llvm::Type::getFloatTy(cg.ctx);
+    llvm::Type* ptr_ty  = llvm::PointerType::getUnqual(cg.ctx);
+
+    cg.rt_window = llvm::Function::Create(
+        llvm::FunctionType::get(void_ty, {i32_ty, i32_ty, ptr_ty}, false),
+        llvm::Function::ExternalLinkage, WINDOW_FUNC_NAME, cg.mod);
+
+    cg.rt_clear = llvm::Function::Create(
+        llvm::FunctionType::get(void_ty, {f32_ty, f32_ty, f32_ty, f32_ty}, false),
+        llvm::Function::ExternalLinkage, CLEAR_FUNC_NAME, cg.mod);
+
+    cg.rt_create_buffer = llvm::Function::Create(
+        llvm::FunctionType::get(i32_ty, {ptr_ty, i64_ty, i32_ty}, false),
+        llvm::Function::ExternalLinkage, CREATE_BUFFER_FUNC_NAME, cg.mod);
+
+    cg.rt_draw = llvm::Function::Create(
+        llvm::FunctionType::get(void_ty, {ptr_ty, i32_ty}, false),
+        llvm::Function::ExternalLinkage, DRAW_FUNC_NAME, cg.mod);
+}
+
+static void emit_structs(CpuCodegen& cg, const Program& prog) {
+    for (const StructDecl& st : prog.structs) {
+        cg.structs[st.name] = llvm::StructType::create(cg.ctx, st.name);
+        cg.struct_decls[st.name] = &st;
+    }
+
+    for (const StructDecl& st : prog.structs) {
+        std::vector<llvm::Type*> field_types;
+        for (const Field& f : st.fields) {
+            llvm::Type* ft = lower_type(cg, f.type, f.line);
+            if (!ft) return;
+            field_types.push_back(ft);
+        }
+        cg.structs[st.name]->setBody(field_types, false);
+    }
+}
+
+static void emit_globals(CpuCodegen& cg, const Program& prog) {
+    for (const GlobalDecl& g : prog.globals) {
+        if (!g.has_type) {
+            add_error(cg, g.line, "global '" + g.name + "' requires an explicit type");
+            continue;
+        }
+        llvm::Type* ty = lower_type(cg, g.type, g.line);
+        if (!ty) continue;
+
+        llvm::Constant* init_val = llvm::Constant::getNullValue(ty);
+        auto* gv = new llvm::GlobalVariable(
+            cg.mod, ty, false, llvm::GlobalValue::InternalLinkage, init_val, g.name);
+        cg.globals[g.name] = {gv, ty};
+    }
+}
+
+static const VarSlot* lookup_var(const CpuCodegen& cg, const std::string& name) {
+    auto it = cg.locals.find(name);
+    if (it != cg.locals.end()) return &it->second;
+    auto git = cg.globals.find(name);
+    if (git != cg.globals.end()) return &git->second;
+    return nullptr;
+}
+
+static llvm::Value* emit_expr(CpuCodegen& cg, const Expr& e);
+
+static llvm::Value* emit_vec_ctor(CpuCodegen& cg, const Expr& e, unsigned dim) {
+    std::vector<llvm::Value*> comps;
+    for (const Expr& arg : e.args) {
+        llvm::Value* v = emit_expr(cg, arg);
+        if (!v) return nullptr;
+        if (v->getType()->isFloatTy()) {
+            comps.push_back(v);
+        } else if (auto* arr = llvm::dyn_cast<llvm::ArrayType>(v->getType())) {
+            for (unsigned i = 0; i < arr->getNumElements(); i++) {
+                comps.push_back(cg.builder.CreateExtractValue(v, {i}));
+            }
+        } else {
+            add_error(cg, arg.line, "invalid argument to vec constructor");
+            return nullptr;
+        }
+    }
+
+    // Splat single scalar: vec3(x) -> [x, x, x]
+    if (comps.size() == 1 && dim > 1) {
+        llvm::Value* scalar = comps[0];
+        while (comps.size() < dim) comps.push_back(scalar);
+    }
+    if (comps.size() != dim) {
+        add_error(cg, e.line, "vec" + std::to_string(dim) + " expects " +
+                              std::to_string(dim) + " floats, got " +
+                              std::to_string(comps.size()));
+        return nullptr;
+    }
+
+    llvm::Type* vec_ty = llvm::ArrayType::get(llvm::Type::getFloatTy(cg.ctx), dim);
+    llvm::Value* agg = llvm::PoisonValue::get(vec_ty);
+    for (unsigned i = 0; i < dim; i++) {
+        agg = cg.builder.CreateInsertValue(agg, comps[i], {i});
+    }
+    return agg;
+}
+
+static llvm::Value* emit_call(CpuCodegen& cg, const Expr& e) {
+    if (e.text == TYPE_VEC2) return emit_vec_ctor(cg, e, 2);
+    if (e.text == TYPE_VEC3) return emit_vec_ctor(cg, e, 3);
+    if (e.text == TYPE_VEC4) return emit_vec_ctor(cg, e, 4);
+
+    if (e.text == WINDOW_FUNC_NAME_CODE) {
+        if (e.args.size() != 3) {
+            add_error(cg, e.line, "window() expects 3 arguments");
+            return nullptr;
+        }
+        llvm::Value* w = emit_expr(cg, e.args[0]);
+        llvm::Value* h = emit_expr(cg, e.args[1]);
+        llvm::Value* title = emit_expr(cg, e.args[2]);
+        if (!w || !h || !title) return nullptr;
+        return cg.builder.CreateCall(cg.rt_window, {w, h, title});
+    }
+
+    if (e.text == CLEAR_FUNC_NAME_CODE) {
+        if (e.args.size() != 1) {
+            add_error(cg, e.line, "clear() expects 1 vec4 argument");
+            return nullptr;
+        }
+        llvm::Value* col = emit_expr(cg, e.args[0]);
+        if (!col) return nullptr;
+        llvm::Value* r = cg.builder.CreateExtractValue(col, {0});
+        llvm::Value* g = cg.builder.CreateExtractValue(col, {1});
+        llvm::Value* b = cg.builder.CreateExtractValue(col, {2});
+        llvm::Value* a = cg.builder.CreateExtractValue(col, {3});
+        return cg.builder.CreateCall(cg.rt_clear, {r, g, b, a});
+    }
+
+    auto it = cg.functions.find(e.text);
+    if (it == cg.functions.end()) {
+        add_error(cg, e.line, "unknown function '" + e.text + "'");
+        return nullptr;
+    }
+
+    std::vector<llvm::Value*> args;
+    for (const Expr& arg : e.args) {
+        llvm::Value* v = emit_expr(cg, arg);
+        if (!v) return nullptr;
+        args.push_back(v);
+    }
+    return cg.builder.CreateCall(it->second, args);
+}
+
+static llvm::Value* emit_static_call(CpuCodegen& cg, const Expr& e) {
+    if (e.type.kind == TypeKind::Buffer && e.text == METHOD_FROM) {
+        if (e.type.params.size() != 1 || e.args.size() != 1 || e.args[0].kind != ExprKind::Array) {
+            add_error(cg, e.line, "Buffer<T>::from() expects a single array literal");
+            return nullptr;
+        }
+        llvm::Type* elem_ty = lower_type(cg, e.type.params[0], e.line);
+        if (!elem_ty) return nullptr;
+
+        const Expr& arr_expr = e.args[0];
+        uint64_t count = arr_expr.args.size();
+        llvm::ArrayType* arr_ty = llvm::ArrayType::get(elem_ty, count);
+        llvm::Value* buf_ptr = cg.builder.CreateAlloca(arr_ty, nullptr, "buf_data");
+
+        llvm::Type* i32_ty = llvm::Type::getInt32Ty(cg.ctx);
+        llvm::Value* zero = llvm::ConstantInt::get(i32_ty, 0);
+        for (uint64_t i = 0; i < count; i++) {
+            llvm::Value* elem_val = emit_expr(cg, arr_expr.args[i]);
+            if (!elem_val) return nullptr;
+            llvm::Value* idx = llvm::ConstantInt::get(i32_ty, i);
+            llvm::Value* slot = cg.builder.CreateInBoundsGEP(arr_ty, buf_ptr, {zero, idx});
+            cg.builder.CreateStore(elem_val, slot);
+        }
+
+        uint64_t byte_size = cg.mod.getDataLayout().getTypeAllocSize(arr_ty);
+        llvm::Value* size_val = llvm::ConstantInt::get(llvm::Type::getInt64Ty(cg.ctx), byte_size);
+        llvm::Value* count_val = llvm::ConstantInt::get(i32_ty, count);
+        return cg.builder.CreateCall(cg.rt_create_buffer, {buf_ptr, size_val, count_val}, "buf_handle");
+    }
+
+    add_error(cg, e.line, "unsupported static call '" + e.type.name + "::" + e.text + "'");
+    return nullptr;
+}
+
+static llvm::Value* emit_struct_lit(CpuCodegen& cg, const Expr& e) {
+    auto sit = cg.structs.find(e.text);
+    auto dit = cg.struct_decls.find(e.text);
+    if (sit == cg.structs.end() || dit == cg.struct_decls.end()) {
+        add_error(cg, e.line, "unknown struct '" + e.text + "'");
+        return nullptr;
+    }
+
+    const StructDecl* decl = dit->second;
+    llvm::Value* agg = llvm::PoisonValue::get(sit->second);
+
+    for (size_t i = 0; i < e.field_names.size() && i < e.args.size(); i++) {
+        int field_idx = -1;
+        for (size_t f = 0; f < decl->fields.size(); f++) {
+            if (decl->fields[f].name == e.field_names[i]) {
+                field_idx = static_cast<int>(f);
+                break;
+            }
+        }
+        if (field_idx < 0) {
+            add_error(cg, e.args[i].line, "struct '" + e.text + "' has no field '" + e.field_names[i] + "'");
+            return nullptr;
+        }
+        llvm::Value* val = emit_expr(cg, e.args[i]);
+        if (!val) return nullptr;
+        agg = cg.builder.CreateInsertValue(agg, val, {static_cast<unsigned>(field_idx)});
+    }
+    return agg;
+}
+
+static llvm::Value* emit_field_access(CpuCodegen& cg, const Expr& e) {
+    llvm::Value* base = emit_expr(cg, e.args[0]);
+    if (!base) return nullptr;
+
+    if (auto* st = llvm::dyn_cast<llvm::StructType>(base->getType())) {
+        std::string sname = st->getName().str();
+        auto dit = cg.struct_decls.find(sname);
+        if (dit != cg.struct_decls.end()) {
+            const StructDecl* decl = dit->second;
+            for (unsigned i = 0; i < decl->fields.size(); i++) {
+                if (decl->fields[i].name == e.text) {
+                    return cg.builder.CreateExtractValue(base, {i});
+                }
+            }
+        }
+    }
+
+    if (llvm::isa<llvm::ArrayType>(base->getType()) && e.text.size() == 1) {
+        char c = e.text[0];
+        int idx = -1;
+        if (c == 'x' || c == 'r') idx = 0;
+        else if (c == 'y' || c == 'g') idx = 1;
+        else if (c == 'z' || c == 'b') idx = 2;
+        else if (c == 'w' || c == 'a') idx = 3;
+        if (idx >= 0) {
+            return cg.builder.CreateExtractValue(base, {static_cast<unsigned>(idx)});
+        }
+    }
+
+    add_error(cg, e.line, "cannot access field '." + e.text + "'");
+    return nullptr;
+}
+
+static llvm::Value* emit_expr(CpuCodegen& cg, const Expr& e) {
+    switch (e.kind) {
+        case ExprKind::IntLit:
+            return llvm::ConstantInt::get(llvm::Type::getInt32Ty(cg.ctx), std::stoi(e.text));
+        case ExprKind::FloatLit:
+            return llvm::ConstantFP::get(llvm::Type::getFloatTy(cg.ctx), std::stof(e.text));
+        case ExprKind::StringLit:
+            return cg.builder.CreateGlobalString(e.text);
+        case ExprKind::Ident: {
+            const VarSlot* slot = lookup_var(cg, e.text);
+            if (!slot) {
+                add_error(cg, e.line, "undeclared variable '" + e.text + "'");
+                return nullptr;
+            }
+            return cg.builder.CreateLoad(slot->type, slot->ptr, e.text);
+        }
+        case ExprKind::UnaryMinus: {
+            llvm::Value* v = emit_expr(cg, e.args[0]);
+            if (!v) return nullptr;
+            if (v->getType()->isFloatTy()) return cg.builder.CreateFNeg(v);
+            if (v->getType()->isIntegerTy()) return cg.builder.CreateNeg(v);
+            add_error(cg, e.line, "unary '-' only supported on int/float");
+            return nullptr;
+        }
+        case ExprKind::FieldAccess:
+            return emit_field_access(cg, e);
+        case ExprKind::Call:
+            return emit_call(cg, e);
+        case ExprKind::StaticCall:
+            return emit_static_call(cg, e);
+        case ExprKind::StructLit:
+            return emit_struct_lit(cg, e);
+        case ExprKind::Tuple:
+        case ExprKind::Array:
+            add_error(cg, e.line, "standalone tuple/array expressions are not supported in CPU codegen yet");
+            return nullptr;
+    }
+    return nullptr;
+}
+
+static void emit_stmt(CpuCodegen& cg, const Stmt& st) {
+    switch (st.kind) {
+        case StmtKind::Return:
+            if (st.has_expr) {
+                llvm::Value* v = emit_expr(cg, st.expr);
+                if (v) cg.builder.CreateRet(v);
+            } else {
+                cg.builder.CreateRetVoid();
+            }
+            break;
+
+        case StmtKind::Let: {
+            llvm::Value* init_val = st.has_expr ? emit_expr(cg, st.expr) : nullptr;
+            llvm::Type* ty = nullptr;
+            if (st.has_type) {
+                ty = lower_type(cg, st.type, st.line);
+            } else if (init_val) {
+                ty = init_val->getType();
+            }
+            if (!ty) {
+                add_error(cg, st.line, "cannot determine type for local '" + st.name + "'");
+                break;
+            }
+            llvm::Value* slot = cg.builder.CreateAlloca(ty, nullptr, st.name);
+            if (init_val) cg.builder.CreateStore(init_val, slot);
+            cg.locals[st.name] = {slot, ty};
+            break;
+        }
+
+        case StmtKind::Assign: {
+            const VarSlot* slot = lookup_var(cg, st.name);
+            if (!slot) {
+                add_error(cg, st.line, "assignment to undeclared variable '" + st.name + "'");
+                break;
+            }
+            llvm::Value* rhs = emit_expr(cg, st.expr);
+            if (rhs) cg.builder.CreateStore(rhs, slot->ptr);
+            break;
+        }
+
+        case StmtKind::Draw: {
+            if (st.args.empty()) {
+                add_error(cg, st.line, "draw " + st.name + " expects at least 1 buffer argument");
+                break;
+            }
+            llvm::Value* pipe_name = cg.builder.CreateGlobalString(st.name);
+            llvm::Value* mesh = emit_expr(cg, st.args[0]);
+            if (mesh) cg.builder.CreateCall(cg.rt_draw, {pipe_name, mesh});
+            break;
+        }
+
+        case StmtKind::Expr:
+            if (st.has_expr) emit_expr(cg, st.expr);
+            break;
+    }
+}
+
+static void emit_functions(CpuCodegen& cg, const Program& prog) {
+    // Declare all functions first
+    for (const FnDecl& fn : prog.functions) {
+        llvm::Type* ret_ty = fn.has_return_type
+                                 ? lower_type(cg, fn.return_type, fn.line)
+                                 : llvm::Type::getVoidTy(cg.ctx);
+        if (!ret_ty) continue;
+
+        std::vector<llvm::Type*> param_types;
+        for (const Field& p : fn.params) {
+            llvm::Type* pt = lower_type(cg, p.type, p.line);
+            if (!pt) return;
+            param_types.push_back(pt);
+        }
+
+        auto* fn_ty = llvm::FunctionType::get(ret_ty, param_types, false);
+        auto* llvm_fn = llvm::Function::Create(
+            fn_ty, llvm::Function::ExternalLinkage, mangle_fn_name(fn.name), cg.mod);
+        cg.functions[fn.name] = llvm_fn;
+    }
+
+    // Emit bodies
+    for (const FnDecl& fn : prog.functions) {
+        auto it = cg.functions.find(fn.name);
+        if (it == cg.functions.end()) continue;
+        llvm::Function* llvm_fn = it->second;
+
+        llvm::BasicBlock* entry = llvm::BasicBlock::Create(cg.ctx, "entry", llvm_fn);
+        cg.builder.SetInsertPoint(entry);
+        cg.locals.clear();
+
+        unsigned idx = 0;
+        for (llvm::Argument& arg : llvm_fn->args()) {
+            const std::string& pname = fn.params[idx].name;
+            arg.setName(pname);
+            llvm::Value* slot = cg.builder.CreateAlloca(arg.getType(), nullptr, pname + ".addr");
+            cg.builder.CreateStore(&arg, slot);
+            cg.locals[pname] = {slot, arg.getType()};
+            idx++;
+        }
+
+        for (const Stmt& st : fn.body) {
+            emit_stmt(cg, st);
+        }
+
+        if (!cg.builder.GetInsertBlock()->hasTerminator()) {
+            if (llvm_fn->getReturnType()->isVoidTy()) {
+                cg.builder.CreateRetVoid();
+            } else {
+                add_error(cg, fn.line, "non-void function '" + fn.name + "' missing return");
+            }
+        }
+    }
+}
+
+static llvm::TargetMachine* setup_native_target(CpuCodegen& cg) {
+    llvm::InitializeNativeTarget();
+    llvm::InitializeNativeTargetAsmPrinter();
+    llvm::InitializeNativeTargetAsmParser();
+
+    llvm::Triple triple(llvm::sys::getDefaultTargetTriple());
+    cg.mod.setTargetTriple(triple);
+
+    std::string lookup_err;
+    const llvm::Target* target = llvm::TargetRegistry::lookupTarget(triple, lookup_err);
+    if (!target) {
+        cg.errors->push_back("LLVM target error: " + lookup_err);
+        return nullptr;
+    }
+
+    llvm::TargetOptions opt;
+    llvm::TargetMachine* tm = target->createTargetMachine(
+        triple, "generic", "", opt, llvm::Reloc::PIC_);
+    if (!tm) {
+        cg.errors->push_back("LLVM error: failed to create TargetMachine");
+        return nullptr;
+    }
+
+    cg.mod.setDataLayout(tm->createDataLayout());
+    return tm;
+}
+
+static bool emit_object_file(llvm::Module& mod, llvm::TargetMachine* tm,
+                             const std::string& path, std::vector<std::string>& errors) {
+    std::error_code ec;
+    llvm::raw_fd_ostream dest(path, ec, llvm::sys::fs::OF_None);
+    if (ec) {
+        errors.push_back("cannot open output file '" + path + "': " + ec.message());
+        return false;
+    }
+
+    llvm::legacy::PassManager pass;
+    if (tm->addPassesToEmitFile(pass, dest, nullptr, llvm::CodeGenFileType::ObjectFile)) {
+        errors.push_back("LLVM TargetMachine cannot emit object file");
+        return false;
+    }
+
+    pass.run(mod);
+    dest.flush();
+    return true;
+}
+
+bool codegen_cpu(const Program& prog,
+                 std::string& ir_out,
+                 const std::string& obj_path,
+                 std::vector<std::string>& errors) {
+    CpuCodegen cg;
+    cg.errors = &errors;
+
+    llvm::TargetMachine* tm = setup_native_target(cg);
+    if (!tm) return false;
+
+    declare_runtime(cg);
+    emit_structs(cg, prog);
+    emit_globals(cg, prog);
+    emit_functions(cg, prog);
+
+    if (!errors.empty()) {
+        delete tm;
+        return false;
+    }
+
+    std::string verify_err;
+    llvm::raw_string_ostream verify_os(verify_err);
+    if (llvm::verifyModule(cg.mod, &verify_os)) {
+        errors.push_back("LLVM verifyModule failed:\n" + verify_err);
+        delete tm;
+        return false;
+    }
+
+    llvm::raw_string_ostream ir_os(ir_out);
+    cg.mod.print(ir_os, nullptr);
+
+    bool ok = true;
+    if (!obj_path.empty()) {
+        ok = emit_object_file(cg.mod, tm, obj_path, errors);
+    }
+
+    delete tm;
+    return ok;
+}
