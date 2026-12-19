@@ -547,6 +547,61 @@ static void emit_draw(CpuCodegen& cg, const Stmt& st) {
     if (mesh) cg.builder.CreateCall(cg.rt_draw, {pipe_name, mesh});
 }
 
+static void emit_stmt(CpuCodegen& cg, const Stmt& st);
+
+static llvm::Value* emit_cond_i1(CpuCodegen& cg, const Expr& e) {
+    llvm::Value* v = emit_expr(cg, e);
+    if (!v) return nullptr;
+    llvm::Type* ty = v->getType();
+    if (ty->isIntegerTy(1)) return v;
+    if (ty->isIntegerTy())  return cg.builder.CreateICmpNE(v, llvm::ConstantInt::get(ty, 0), "cond");
+    if (ty->isFloatTy())    return cg.builder.CreateFCmpONE(v, llvm::ConstantFP::get(ty, 0.0), "cond");
+    add_error(cg, e.line, "if condition must be bool, int, or float");
+    return nullptr;
+}
+
+static void emit_block_stmts(CpuCodegen& cg, const std::vector<Stmt>& body) {
+    for (const Stmt& s : body) {
+        if (cg.builder.GetInsertBlock()->hasTerminator()) break;
+        emit_stmt(cg, s);
+    }
+}
+
+static void emit_if(CpuCodegen& cg, const Stmt& st) {
+    llvm::Value* cond = emit_cond_i1(cg, st.expr);
+    if (!cond) return;
+
+    llvm::Function* fn = cg.builder.GetInsertBlock()->getParent();
+    bool has_else = !st.else_body.empty();
+
+    llvm::BasicBlock* then_bb  = llvm::BasicBlock::Create(cg.ctx, "if.then", fn);
+    llvm::BasicBlock* else_bb  = has_else ? llvm::BasicBlock::Create(cg.ctx, "if.else", fn) : nullptr;
+    llvm::BasicBlock* merge_bb = llvm::BasicBlock::Create(cg.ctx, "if.end");
+
+    cg.builder.CreateCondBr(cond, then_bb, has_else ? else_bb : merge_bb);
+
+    cg.builder.SetInsertPoint(then_bb);
+    emit_block_stmts(cg, st.then_body);
+    if (!cg.builder.GetInsertBlock()->hasTerminator()) {
+        cg.builder.CreateBr(merge_bb);
+    }
+
+    if (has_else) {
+        cg.builder.SetInsertPoint(else_bb);
+        emit_block_stmts(cg, st.else_body);
+        if (!cg.builder.GetInsertBlock()->hasTerminator()) {
+            cg.builder.CreateBr(merge_bb);
+        }
+    }
+
+    if (!merge_bb->use_empty()) {
+        merge_bb->insertInto(fn);
+        cg.builder.SetInsertPoint(merge_bb);
+    } else {
+        delete merge_bb;
+    }
+}
+
 static void emit_stmt(CpuCodegen& cg, const Stmt& st) {
     switch (st.kind) {
         case StmtKind::Return: emit_return(cg, st); break;
@@ -554,10 +609,8 @@ static void emit_stmt(CpuCodegen& cg, const Stmt& st) {
         case StmtKind::Assign: emit_assign(cg, st); break;
         case StmtKind::Draw:   emit_draw(cg, st); break;
         case StmtKind::Expr:   if (st.has_expr) emit_expr(cg, st.expr); break;
-        case StmtKind::If:
-        case StmtKind::Else:
-            add_error(cg, st.line, "if/else codegen is not implemented yet");
-            break;
+        case StmtKind::If:     emit_if(cg, st); break;
+        case StmtKind::Else:   break;
     }
 }
 
@@ -602,9 +655,7 @@ static void emit_functions(CpuCodegen& cg, const Program& prog) {
             idx++;
         }
 
-        for (const Stmt& st : fn.body) {
-            emit_stmt(cg, st);
-        }
+        emit_block_stmts(cg, fn.body);
 
         if (!cg.builder.GetInsertBlock()->hasTerminator()) {
             if (llvm_fn->getReturnType()->isVoidTy()) {
