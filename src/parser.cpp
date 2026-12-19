@@ -48,41 +48,100 @@ static Token expect(Parser& p, TokenKind kind, const char* what) {
 }
 
 static Expr parse_expr(Parser& p);
+static Type parse_type(Parser& p);
+static Field parse_field(Parser& p);
+
+static std::vector<Type> parse_type_list(Parser& p, TokenKind closing, const char* closing_str) {
+    std::vector<Type> items;
+    while (!check(p, closing) && !at_end(p)) {
+        items.push_back(parse_type(p));
+        if (!match(p, TokenKind::Comma)) break;
+    }
+    expect(p, closing, closing_str);
+    return items;
+}
+
+static std::vector<Expr> parse_expr_list(Parser& p, TokenKind closing, const char* closing_str) {
+    std::vector<Expr> items;
+    while (!check(p, closing) && !at_end(p)) {
+        items.push_back(parse_expr(p));
+        if (!match(p, TokenKind::Comma)) break;
+    }
+    expect(p, closing, closing_str);
+    return items;
+}
+
+static std::vector<Field> parse_field_list(Parser& p, TokenKind closing, const char* closing_str) {
+    std::vector<Field> items;
+    while (!check(p, closing) && !at_end(p)) {
+        items.push_back(parse_field(p));
+        if (!match(p, TokenKind::Comma)) break;
+    }
+    expect(p, closing, closing_str);
+    return items;
+}
 
 static Type parse_type(Parser& p) {
     Type t;
     if (match(p, TokenKind::LParen)) {
         t.kind = TypeKind::Tuple;
-        while (!check(p, TokenKind::RParen) && !at_end(p)) {
-            t.params.push_back(parse_type(p));
-            if (!match(p, TokenKind::Comma)) break;
-        }
-        expect(p, TokenKind::RParen, "')'");
+        t.params = parse_type_list(p, TokenKind::RParen, "')'");
         return t;
     }
 
     Token name = expect(p, TokenKind::Ident, "type name");
     t.name = name.text;
     t.kind = parse_type_kind(name.text);
-
     if (match(p, TokenKind::LAngle)) {
-        while (!check(p, TokenKind::RAngle) && !at_end(p)) {
-            t.params.push_back(parse_type(p));
-            if (!match(p, TokenKind::Comma)) break;
-        }
-        expect(p, TokenKind::RAngle, "'>'");
+        t.params = parse_type_list(p, TokenKind::RAngle, "'>'");
     }
     return t;
 }
 
-static std::vector<Expr> parse_arg_list(Parser& p, TokenKind closing, const char* closing_str) {
-    std::vector<Expr> args;
-    while (!check(p, closing) && !at_end(p)) {
-        args.push_back(parse_expr(p));
-        if (!match(p, TokenKind::Comma)) break;
+static Field parse_field(Parser& p) {
+    Token name = expect(p, TokenKind::Ident, "field name");
+    expect(p, TokenKind::Colon, "':'");
+    return {name.text, parse_type(p), name.line};
+}
+
+// --- Expressions ---
+
+static Expr parse_primary(Parser& p);
+
+static Expr parse_unary(Parser& p) {
+    Token op = advance(p);
+    Expr e;
+    e.kind = ExprKind::UnaryMinus;
+    e.text = op.text;
+    e.args.push_back(parse_primary(p));
+    e.line = op.line;
+    return e;
+}
+
+static Expr parse_literal(Parser& p, ExprKind kind) {
+    Token t = advance(p);
+    return {kind, t.text, {}, {}, {}, t.line};
+}
+
+static Expr parse_static_call(Parser& p, const Token& name) {
+    Type receiver;
+    receiver.name = name.text;
+    receiver.kind = parse_type_kind(name.text);
+    if (match(p, TokenKind::LAngle)) {
+        receiver.params = parse_type_list(p, TokenKind::RAngle, "'>'");
     }
-    expect(p, closing, closing_str);
-    return args;
+
+    expect(p, TokenKind::ColonColon, "'::'");
+    Token method = expect(p, TokenKind::Ident, "method name");
+    expect(p, TokenKind::LParen, "'('");
+
+    Expr e;
+    e.kind = ExprKind::StaticCall;
+    e.type = receiver;
+    e.text = method.text;
+    e.args = parse_expr_list(p, TokenKind::RParen, "')'");
+    e.line = name.line;
+    return e;
 }
 
 static Expr parse_struct_lit(Parser& p, const Token& name) {
@@ -95,125 +154,75 @@ static Expr parse_struct_lit(Parser& p, const Token& name) {
     while (!check(p, TokenKind::RBrace) && !at_end(p)) {
         Token field = expect(p, TokenKind::Ident, "field name");
         expect(p, TokenKind::Colon, "':'");
-        Expr val = parse_expr(p);
         e.field_names.push_back(field.text);
-        e.args.push_back(val);
+        e.args.push_back(parse_expr(p));
         if (!match(p, TokenKind::Comma)) break;
     }
     expect(p, TokenKind::RBrace, "'}'");
     return e;
 }
 
-static Expr parse_ident_expr(Parser& p) {
-    Token name = advance(p);
-
-    // Type<T>::method(...) or Type::method(...)
-    if (check(p, TokenKind::LAngle) || check(p, TokenKind::ColonColon)) {
-        Type receiver;
-        receiver.name = name.text;
-        receiver.kind = parse_type_kind(name.text);
-        if (match(p, TokenKind::LAngle)) {
-            while (!check(p, TokenKind::RAngle) && !at_end(p)) {
-                receiver.params.push_back(parse_type(p));
-                if (!match(p, TokenKind::Comma)) break;
-            }
-            expect(p, TokenKind::RAngle, "'>'");
-        }
-        expect(p, TokenKind::ColonColon, "'::'");
-        Token method = expect(p, TokenKind::Ident, "method name");
-        expect(p, TokenKind::LParen, "'('");
-
-        Expr e;
-        e.kind = ExprKind::StaticCall;
-        e.type = receiver;
-        e.text = method.text;
-        e.args = parse_arg_list(p, TokenKind::RParen, "')'");
-        e.line = name.line;
-        return e;
-    }
-
-    // Struct literal: Vertex { pos: ..., col: ... }
-    if (check(p, TokenKind::LBrace)) {
-        return parse_struct_lit(p, name);
-    }
-
-    // Function / constructor call: vec4(...)
-    if (match(p, TokenKind::LParen)) {
-        Expr e;
-        e.kind = ExprKind::Call;
-        e.text = name.text;
-        e.args = parse_arg_list(p, TokenKind::RParen, "')'");
-        e.line = name.line;
-        return e;
-    }
-
+static Expr parse_call(Parser& p, const Token& name) {
+    advance(p); // '('
     Expr e;
-    e.kind = ExprKind::Ident;
+    e.kind = ExprKind::Call;
     e.text = name.text;
+    e.args = parse_expr_list(p, TokenKind::RParen, "')'");
     e.line = name.line;
     return e;
 }
 
-static Expr parse_primary(Parser& p) {
-    const Token& tok = peek(p);
+static Expr parse_ident_expr(Parser& p) {
+    Token name = advance(p);
+    switch (peek(p).kind) {
+        case TokenKind::LAngle:
+        case TokenKind::ColonColon: return parse_static_call(p, name);
+        case TokenKind::LBrace:     return parse_struct_lit(p, name);
+        case TokenKind::LParen:     return parse_call(p, name);
+        default:                    return {ExprKind::Ident, name.text, {}, {}, {}, name.line};
+    }
+}
 
-    if (tok.kind == TokenKind::Minus) {
-        Token op = advance(p);
-        Expr e;
-        e.kind = ExprKind::UnaryMinus;
-        e.text = "-";
-        e.args.push_back(parse_primary(p));
-        e.line = op.line;
-        return e;
-    }
-
-    if (tok.kind == TokenKind::IntLit) {
-        Token t = advance(p);
-        return {ExprKind::IntLit, t.text, {}, {}, {}, t.line};
-    }
-    if (tok.kind == TokenKind::FloatLit) {
-        Token t = advance(p);
-        return {ExprKind::FloatLit, t.text, {}, {}, {}, t.line};
-    }
-    if (tok.kind == TokenKind::StringLit) {
-        Token t = advance(p);
-        return {ExprKind::StringLit, t.text, {}, {}, {}, t.line};
-    }
-    if (tok.kind == TokenKind::Ident) {
-        return parse_ident_expr(p);
-    }
-
-    if (tok.kind == TokenKind::LParen) {
-        Token open = advance(p);
-        Expr first = parse_expr(p);
-        if (!match(p, TokenKind::Comma)) {
-            expect(p, TokenKind::RParen, "')'");
-            return first;
-        }
-        Expr tuple;
-        tuple.kind = ExprKind::Tuple;
-        tuple.line = open.line;
-        tuple.args.push_back(first);
-        while (!check(p, TokenKind::RParen) && !at_end(p)) {
-            tuple.args.push_back(parse_expr(p));
-            if (!match(p, TokenKind::Comma)) break;
-        }
+static Expr parse_paren_or_tuple(Parser& p) {
+    Token open = advance(p);
+    Expr first = parse_expr(p);
+    if (!match(p, TokenKind::Comma)) {
         expect(p, TokenKind::RParen, "')'");
-        return tuple;
+        return first;
     }
 
-    if (tok.kind == TokenKind::LBracket) {
-        Token open = advance(p);
-        Expr arr;
-        arr.kind = ExprKind::Array;
-        arr.line = open.line;
-        arr.args = parse_arg_list(p, TokenKind::RBracket, "']'");
-        return arr;
-    }
+    Expr tuple;
+    tuple.kind = ExprKind::Tuple;
+    tuple.line = open.line;
+    tuple.args.push_back(first);
+    std::vector<Expr> rest = parse_expr_list(p, TokenKind::RParen, "')'");
+    for (Expr& elem : rest) tuple.args.push_back(elem);
+    return tuple;
+}
 
-    add_error(p, tok, "expected expression");
-    advance(p);
-    return {};
+static Expr parse_array(Parser& p) {
+    Token open = advance(p);
+    Expr arr;
+    arr.kind = ExprKind::Array;
+    arr.line = open.line;
+    arr.args = parse_expr_list(p, TokenKind::RBracket, "']'");
+    return arr;
+}
+
+static Expr parse_primary(Parser& p) {
+    switch (peek(p).kind) {
+        case TokenKind::Minus:     return parse_unary(p);
+        case TokenKind::IntLit:    return parse_literal(p, ExprKind::IntLit);
+        case TokenKind::FloatLit:  return parse_literal(p, ExprKind::FloatLit);
+        case TokenKind::StringLit: return parse_literal(p, ExprKind::StringLit);
+        case TokenKind::Ident:     return parse_ident_expr(p);
+        case TokenKind::LParen:    return parse_paren_or_tuple(p);
+        case TokenKind::LBracket:  return parse_array(p);
+        default:
+            add_error(p, peek(p), "expected expression");
+            advance(p);
+            return {};
+    }
 }
 
 static Expr parse_expr(Parser& p) {
@@ -230,49 +239,52 @@ static Expr parse_expr(Parser& p) {
     return expr;
 }
 
-static Stmt parse_stmt(Parser& p) {
-    const Token& tok = peek(p);
+// --- Statements ---
 
-    if (match(p, TokenKind::KwReturn)) {
-        Stmt s;
-        s.kind = StmtKind::Return;
-        s.line = tok.line;
-        if (!check(p, TokenKind::Semicolon)) {
-            s.has_expr = true;
-            s.expr = parse_expr(p);
-        }
-        expect(p, TokenKind::Semicolon, "';'");
-        return s;
+static Stmt parse_return(Parser& p) {
+    Token kw = advance(p);
+    Stmt s;
+    s.kind = StmtKind::Return;
+    s.line = kw.line;
+    if (!check(p, TokenKind::Semicolon)) {
+        s.has_expr = true;
+        s.expr = parse_expr(p);
     }
+    expect(p, TokenKind::Semicolon, "';'");
+    return s;
+}
 
-    if (match(p, TokenKind::KwLet)) {
-        Stmt s;
-        s.kind = StmtKind::Let;
-        s.line = tok.line;
-        s.name = expect(p, TokenKind::Ident, "variable name").text;
-        if (match(p, TokenKind::Colon)) {
-            s.has_type = true;
-            s.type = parse_type(p);
-        }
-        if (match(p, TokenKind::Eq)) {
-            s.has_expr = true;
-            s.expr = parse_expr(p);
-        }
-        expect(p, TokenKind::Semicolon, "';'");
-        return s;
+static Stmt parse_let(Parser& p) {
+    Token kw = advance(p);
+    Stmt s;
+    s.kind = StmtKind::Let;
+    s.line = kw.line;
+    s.name = expect(p, TokenKind::Ident, "variable name").text;
+    if (match(p, TokenKind::Colon)) {
+        s.has_type = true;
+        s.type = parse_type(p);
     }
-
-    if (match(p, TokenKind::KwDraw)) {
-        Stmt s;
-        s.kind = StmtKind::Draw;
-        s.line = tok.line;
-        s.name = expect(p, TokenKind::Ident, "pipeline name").text;
-        expect(p, TokenKind::LParen, "'('");
-        s.args = parse_arg_list(p, TokenKind::RParen, "')'");
-        expect(p, TokenKind::Semicolon, "';'");
-        return s;
+    if (match(p, TokenKind::Eq)) {
+        s.has_expr = true;
+        s.expr = parse_expr(p);
     }
+    expect(p, TokenKind::Semicolon, "';'");
+    return s;
+}
 
+static Stmt parse_draw(Parser& p) {
+    Token kw = advance(p);
+    Stmt s;
+    s.kind = StmtKind::Draw;
+    s.line = kw.line;
+    s.name = expect(p, TokenKind::Ident, "pipeline name").text;
+    expect(p, TokenKind::LParen, "'('");
+    s.args = parse_expr_list(p, TokenKind::RParen, "')'");
+    expect(p, TokenKind::Semicolon, "';'");
+    return s;
+}
+
+static Stmt parse_assign_or_expr(Parser& p) {
     if (check(p, TokenKind::Ident) && peek_next(p).kind == TokenKind::Eq) {
         Token name = advance(p);
         advance(p); // '='
@@ -288,19 +300,23 @@ static Stmt parse_stmt(Parser& p) {
 
     Stmt s;
     s.kind = StmtKind::Expr;
-    s.line = tok.line;
+    s.line = peek(p).line;
     s.has_expr = true;
     s.expr = parse_expr(p);
     expect(p, TokenKind::Semicolon, "';'");
     return s;
 }
 
-static Field parse_field(Parser& p) {
-    Token name = expect(p, TokenKind::Ident, "field name");
-    expect(p, TokenKind::Colon, "':'");
-    Type type = parse_type(p);
-    return {name.text, type, name.line};
+static Stmt parse_stmt(Parser& p) {
+    switch (peek(p).kind) {
+        case TokenKind::KwReturn: return parse_return(p);
+        case TokenKind::KwLet:    return parse_let(p);
+        case TokenKind::KwDraw:   return parse_draw(p);
+        default:                  return parse_assign_or_expr(p);
+    }
 }
+
+// --- Top-level declarations ---
 
 static StructDecl parse_struct(Parser& p) {
     Token kw = expect(p, TokenKind::KwStruct, "'struct'");
@@ -310,11 +326,7 @@ static StructDecl parse_struct(Parser& p) {
     StructDecl decl;
     decl.name = name.text;
     decl.line = kw.line;
-    while (!check(p, TokenKind::RBrace) && !at_end(p)) {
-        decl.fields.push_back(parse_field(p));
-        if (!match(p, TokenKind::Comma)) break;
-    }
-    expect(p, TokenKind::RBrace, "'}'");
+    decl.fields = parse_field_list(p, TokenKind::RBrace, "'}'");
     return decl;
 }
 
@@ -325,15 +337,9 @@ static FnDecl parse_fn(Parser& p) {
     FnDecl fn;
     fn.name = name.text;
     fn.line = kw.line;
-
     if (match(p, TokenKind::LParen)) {
-        while (!check(p, TokenKind::RParen) && !at_end(p)) {
-            fn.params.push_back(parse_field(p));
-            if (!match(p, TokenKind::Comma)) break;
-        }
-        expect(p, TokenKind::RParen, "')'");
+        fn.params = parse_field_list(p, TokenKind::RParen, "')'");
     }
-
     if (match(p, TokenKind::Arrow)) {
         fn.has_return_type = true;
         fn.return_type = parse_type(p);
@@ -357,14 +363,19 @@ static PipelineDecl parse_pipeline(Parser& p) {
     pipe.line = kw.line;
 
     while (!check(p, TokenKind::RBrace) && !at_end(p)) {
-        if (match(p, TokenKind::KwInput)) {
-            pipe.inputs.push_back(parse_field(p));
-            expect(p, TokenKind::Semicolon, "';'");
-        } else if (check(p, TokenKind::KwFn)) {
-            pipe.stages.push_back(parse_fn(p));
-        } else {
-            add_error(p, peek(p), "unexpected token in pipeline");
-            advance(p);
+        switch (peek(p).kind) {
+            case TokenKind::KwInput:
+                advance(p);
+                pipe.inputs.push_back(parse_field(p));
+                expect(p, TokenKind::Semicolon, "';'");
+                break;
+            case TokenKind::KwFn:
+                pipe.stages.push_back(parse_fn(p));
+                break;
+            default:
+                add_error(p, peek(p), "unexpected token in pipeline");
+                advance(p);
+                break;
         }
     }
     expect(p, TokenKind::RBrace, "'}'");
@@ -393,17 +404,15 @@ static GlobalDecl parse_global(Parser& p) {
 bool parse(const std::vector<Token>& tokens, Program& out, std::vector<std::string>& errors) {
     Parser p{tokens, 0, &errors};
     while (!at_end(p)) {
-        if (check(p, TokenKind::KwStruct)) {
-            out.structs.push_back(parse_struct(p));
-        } else if (check(p, TokenKind::KwPipeline)) {
-            out.pipelines.push_back(parse_pipeline(p));
-        } else if (check(p, TokenKind::KwLet)) {
-            out.globals.push_back(parse_global(p));
-        } else if (check(p, TokenKind::KwFn)) {
-            out.functions.push_back(parse_fn(p));
-        } else {
-            add_error(p, peek(p), "unexpected top-level token");
-            advance(p);
+        switch (peek(p).kind) {
+            case TokenKind::KwStruct:   out.structs.push_back(parse_struct(p)); break;
+            case TokenKind::KwPipeline: out.pipelines.push_back(parse_pipeline(p)); break;
+            case TokenKind::KwLet:      out.globals.push_back(parse_global(p)); break;
+            case TokenKind::KwFn:       out.functions.push_back(parse_fn(p)); break;
+            default:
+                add_error(p, peek(p), "unexpected top-level token");
+                advance(p);
+                break;
         }
     }
     return errors.empty();
