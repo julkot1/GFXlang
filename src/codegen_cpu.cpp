@@ -38,6 +38,10 @@ struct CpuCodegen {
     llvm::Function* rt_clear = nullptr;
     llvm::Function* rt_create_buffer = nullptr;
     llvm::Function* rt_draw = nullptr;
+    llvm::Function* rt_print_i32 = nullptr;
+    llvm::Function* rt_print_f32 = nullptr;
+    llvm::Function* rt_print_str = nullptr;
+    llvm::Function* rt_print_vec = nullptr;
 
     std::vector<std::string>* errors = nullptr;
 
@@ -51,6 +55,7 @@ enum class BuiltinCall {
     Vec4,
     Window,
     Clear,
+    Print,
 };
 
 static const std::unordered_map<std::string, BuiltinCall> kBuiltinCalls = {
@@ -59,6 +64,7 @@ static const std::unordered_map<std::string, BuiltinCall> kBuiltinCalls = {
     {TYPE_VEC4,             BuiltinCall::Vec4},
     {WINDOW_FUNC_NAME_CODE, BuiltinCall::Window},
     {CLEAR_FUNC_NAME_CODE,  BuiltinCall::Clear},
+    {PRINT_FUNC_NAME_CODE,  BuiltinCall::Print},
 };
 
 static void add_error(CpuCodegen& cg, int line, const std::string& msg) {
@@ -171,6 +177,22 @@ static void declare_runtime(CpuCodegen& cg) {
     cg.rt_draw = llvm::Function::Create(
         llvm::FunctionType::get(void_ty, {ptr_ty, i32_ty}, false),
         llvm::Function::ExternalLinkage, DRAW_FUNC_NAME, cg.mod);
+
+    cg.rt_print_i32 = llvm::Function::Create(
+        llvm::FunctionType::get(void_ty, {i32_ty}, false),
+        llvm::Function::ExternalLinkage, PRINT_I32_FUNC_NAME, cg.mod);
+
+    cg.rt_print_f32 = llvm::Function::Create(
+        llvm::FunctionType::get(void_ty, {f32_ty}, false),
+        llvm::Function::ExternalLinkage, PRINT_F32_FUNC_NAME, cg.mod);
+
+    cg.rt_print_str = llvm::Function::Create(
+        llvm::FunctionType::get(void_ty, {ptr_ty}, false),
+        llvm::Function::ExternalLinkage, PRINT_STR_FUNC_NAME, cg.mod);
+
+    cg.rt_print_vec = llvm::Function::Create(
+        llvm::FunctionType::get(void_ty, {ptr_ty, i32_ty}, false),
+        llvm::Function::ExternalLinkage, PRINT_VEC_FUNC_NAME, cg.mod);
 }
 
 static void emit_structs(CpuCodegen& cg, const Program& prog) {
@@ -289,6 +311,36 @@ static llvm::Value* emit_clear_call(CpuCodegen& cg, const Expr& e) {
     return cg.builder.CreateCall(cg.rt_clear, {r, g, b, a});
 }
 
+static llvm::Value* emit_print_call(CpuCodegen& cg, const Expr& e) {
+    if (e.args.size() != 1) {
+        add_error(cg, e.line, "print() expects 1 argument");
+        return nullptr;
+    }
+    llvm::Value* v = emit_expr(cg, e.args[0]);
+    if (!v) return nullptr;
+
+    llvm::Type* ty = v->getType();
+    if (ty->isIntegerTy(32)) return cg.builder.CreateCall(cg.rt_print_i32, {v});
+    if (ty->isFloatTy())     return cg.builder.CreateCall(cg.rt_print_f32, {v});
+    if (ty->isPointerTy())   return cg.builder.CreateCall(cg.rt_print_str, {v});
+    if (ty->isIntegerTy(1)) {
+        llvm::Value* s = cg.builder.CreateSelect(
+            v, cg.builder.CreateGlobalString("true"), cg.builder.CreateGlobalString("false"));
+        return cg.builder.CreateCall(cg.rt_print_str, {s});
+    }
+    if (auto* arr = llvm::dyn_cast<llvm::ArrayType>(ty)) {
+        if (arr->getElementType()->isFloatTy()) {
+            llvm::Value* tmp = cg.builder.CreateAlloca(arr, nullptr, "print_vec");
+            cg.builder.CreateStore(v, tmp);
+            llvm::Value* n = llvm::ConstantInt::get(llvm::Type::getInt32Ty(cg.ctx), arr->getNumElements());
+            return cg.builder.CreateCall(cg.rt_print_vec, {tmp, n});
+        }
+    }
+
+    add_error(cg, e.line, "print() does not support this type");
+    return nullptr;
+}
+
 static llvm::Value* emit_user_call(CpuCodegen& cg, const Expr& e) {
     auto it = cg.functions.find(e.text);
     if (it == cg.functions.end()) {
@@ -312,6 +364,7 @@ static llvm::Value* emit_call(CpuCodegen& cg, const Expr& e) {
         case BuiltinCall::Vec4:   return emit_vec_ctor(cg, e, 4);
         case BuiltinCall::Window: return emit_window_call(cg, e);
         case BuiltinCall::Clear:  return emit_clear_call(cg, e);
+        case BuiltinCall::Print:  return emit_print_call(cg, e);
         case BuiltinCall::None:   return emit_user_call(cg, e);
     }
     return nullptr;

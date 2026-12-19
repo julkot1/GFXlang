@@ -18,6 +18,12 @@ constexpr const char* CLEAR_FUNC_NAME_CODE    = "clear";
 constexpr const char* CREATE_BUFFER_FUNC_NAME = "__gfxlang_create_buffer";
 constexpr const char* DRAW_FUNC_NAME          = "__gfxlang_draw";
 
+constexpr const char* PRINT_FUNC_NAME_CODE    = "print";
+constexpr const char* PRINT_I32_FUNC_NAME     = "__gfxlang_print_i32";
+constexpr const char* PRINT_F32_FUNC_NAME     = "__gfxlang_print_f32";
+constexpr const char* PRINT_STR_FUNC_NAME     = "__gfxlang_print_str";
+constexpr const char* PRINT_VEC_FUNC_NAME     = "__gfxlang_print_vec";
+
 constexpr const char* METHOD_FROM             = "from";
 
 // Built-in type names
