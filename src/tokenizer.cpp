@@ -21,6 +21,7 @@ static const std::unordered_map<std::string, TokenKind> kKeywords = {
     {KW_IMPORT, TokenKind::kwImport},
     {KW_CAST, TokenKind::KwCast},
     {KW_BITCAST, TokenKind::KwBitcast},
+    {KW_LEN, TokenKind::KwLen},
 };
 
 struct Lexer {

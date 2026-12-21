@@ -7,7 +7,8 @@
 struct Type {
     std::string name;
     TypeKind kind = TypeKind::Void;
-    std::vector<Type> params; // generic args (<Vertex>) or tuple elements ((vec4, vec3))
+    std::vector<Type> params; // generic args (<Vertex>, <int>) or tuple elements ((vec4, vec3))
+    int array_size = -1;      // >= 0 for Array<T, size>, -1 when omitted (Array<T>)
 };
 
 struct Field {
@@ -42,6 +43,7 @@ enum class ExprKind {
     UnaryNot,
     Binary,
     FieldAccess,
+    Index,
     Call,
     StaticCall,
     Cast,
@@ -49,6 +51,7 @@ enum class ExprKind {
     Tuple,
     Array,
     StructLit,
+    Len,
 };
 
 struct Expr {
@@ -65,6 +68,7 @@ enum class StmtKind {
     Return,
     Let,
     Assign,
+    IndexAssign,
     Draw,
     Expr,
     If,

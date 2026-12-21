@@ -33,7 +33,7 @@ constexpr const char* TYPE_BOOL   = "bool";
 constexpr const char* TYPE_STRING = "string";
 constexpr const char* TYPE_VOID   = "void";
 constexpr const char* TYPE_TUPLE  = "tuple";
-constexpr const char* TYPE_ARRAY  = "array";
+constexpr const char* TYPE_ARRAY  = "Array";
 constexpr const char* TYPE_STRUCT = "struct";
 constexpr const char* TYPE_VEC2   = "vec2";
 constexpr const char* TYPE_VEC3   = "vec3";
@@ -60,6 +60,7 @@ constexpr const char* KW_EXTERN   = "extern";
 constexpr const char* KW_IMPORT   = "@import";
 constexpr const char* KW_CAST     = "cast";
 constexpr const char* KW_BITCAST  = "bitcast";
+constexpr const char* KW_LEN      = "len";
 
 // Pipeline stage names
 constexpr const char* STAGE_VERTEX   = "vertex";

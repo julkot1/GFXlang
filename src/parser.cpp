@@ -10,11 +10,6 @@ static const Token& peek(const Parser& p) {
     return p.tokens[p.pos];
 }
 
-static const Token& peek_next(const Parser& p) {
-    if (p.pos + 1 < p.tokens.size()) return p.tokens[p.pos + 1];
-    return p.tokens.back();
-}
-
 static bool at_end(const Parser& p) {
     return peek(p).kind == TokenKind::Eof;
 }
@@ -94,7 +89,18 @@ static Type parse_type(Parser& p) {
     t.name = name.text;
     t.kind = parse_type_kind(name.text);
     if (match(p, TokenKind::Lt)) {
-        t.params = parse_type_list(p, TokenKind::Gt, "'>'");
+        if (t.kind == TypeKind::Array) {
+            t.params.push_back(parse_type(p));
+            if (match(p, TokenKind::Comma)) {
+                Token size_tok = expect(p, TokenKind::IntLit, "array size");
+                if (size_tok.kind == TokenKind::IntLit) {
+                    t.array_size = std::stoi(size_tok.text);
+                }
+            }
+            expect(p, TokenKind::Gt, "'>'");
+        } else {
+            t.params = parse_type_list(p, TokenKind::Gt, "'>'");
+        }
     }
     return t;
 }
@@ -346,6 +352,22 @@ static Expr parse_cast(Parser& p, ExprKind kind) {
     return e;
 }
 
+
+
+static Expr parse_len(Parser& p) {
+    Token kw = advance(p);
+    expect(p, TokenKind::LParen, "'('");
+    Expr val = parse_expr(p);
+    expect(p, TokenKind::RParen, "')'");
+
+    Expr e;
+    e.kind = ExprKind::Len;
+    e.type = Type{ .name = "int", .kind = TypeKind::Int };
+    e.args.push_back(val);
+    e.line = kw.line;
+    return e;
+}
+
 static Expr parse_primary(Parser& p) {
     switch (peek(p).kind) {
         case TokenKind::IntLit:    return parse_literal(p, ExprKind::IntLit);
@@ -354,6 +376,7 @@ static Expr parse_primary(Parser& p) {
         case TokenKind::Ident:     return parse_ident_expr(p);
         case TokenKind::KwCast:    return parse_cast(p, ExprKind::Cast);
         case TokenKind::KwBitcast: return parse_cast(p, ExprKind::Bitcast);
+        case TokenKind::KwLen:     return parse_len(p);
         case TokenKind::LParen:    return parse_paren_or_tuple(p);
         case TokenKind::LBracket:  return parse_array(p);
         default:
@@ -365,14 +388,28 @@ static Expr parse_primary(Parser& p) {
 
 static Expr parse_postfix(Parser& p) {
     Expr expr = parse_primary(p);
-    while (match(p, TokenKind::Dot)) {
-        Token field = expect(p, TokenKind::Ident, "field name");
-        Expr access;
-        access.kind = ExprKind::FieldAccess;
-        access.text = field.text;
-        access.args.push_back(expr);
-        access.line = field.line;
-        expr = access;
+    while (true) {
+        if (match(p, TokenKind::Dot)) {
+            Token field = expect(p, TokenKind::Ident, "field name");
+            Expr access;
+            access.kind = ExprKind::FieldAccess;
+            access.text = field.text;
+            access.args.push_back(expr);
+            access.line = field.line;
+            expr = access;
+        } else if (match(p, TokenKind::LBracket)) {
+            Token open = p.tokens[p.pos - 1];
+            Expr idx = parse_expr(p);
+            expect(p, TokenKind::RBracket, "']'");
+            Expr index_expr;
+            index_expr.kind = ExprKind::Index;
+            index_expr.args.push_back(expr);
+            index_expr.args.push_back(idx);
+            index_expr.line = open.line;
+            expr = index_expr;
+        } else {
+            break;
+        }
     }
     return expr;
 }
@@ -427,24 +464,41 @@ static Stmt parse_draw(Parser& p) {
 }
 
 static Stmt parse_assign_or_expr(Parser& p, bool require_semi = true) {
-    if (check(p, TokenKind::Ident) && peek_next(p).kind == TokenKind::Eq) {
-        Token name = advance(p);
-        advance(p); // '='
-        Stmt s;
-        s.kind = StmtKind::Assign;
-        s.name = name.text;
-        s.has_expr = true;
-        s.expr = parse_expr(p);
-        s.line = name.line;
+    int line = peek(p).line;
+    Expr lhs = parse_expr(p);
+
+    if (match(p, TokenKind::Eq)) {
+        Expr rhs = parse_expr(p);
         if (require_semi) expect(p, TokenKind::Semicolon, "';'");
-        return s;
+
+        if (lhs.kind == ExprKind::Ident) {
+            Stmt s;
+            s.kind = StmtKind::Assign;
+            s.name = lhs.text;
+            s.has_expr = true;
+            s.expr = rhs;
+            s.line = lhs.line;
+            return s;
+        }
+        if (lhs.kind == ExprKind::Index && lhs.args.size() == 2 && lhs.args[0].kind == ExprKind::Ident) {
+            Stmt s;
+            s.kind = StmtKind::IndexAssign;
+            s.name = lhs.args[0].text;
+            s.args.push_back(lhs.args[1]);
+            s.has_expr = true;
+            s.expr = rhs;
+            s.line = lhs.line;
+            return s;
+        }
+        add_error(p, peek(p), "invalid assignment target");
+        return {};
     }
 
     Stmt s;
     s.kind = StmtKind::Expr;
-    s.line = peek(p).line;
+    s.line = line;
     s.has_expr = true;
-    s.expr = parse_expr(p);
+    s.expr = lhs;
     if (require_semi) expect(p, TokenKind::Semicolon, "';'");
     return s;
 }

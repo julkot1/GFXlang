@@ -132,6 +132,20 @@ static llvm::Type* lower_struct_type(CpuCodegen& cg, const Type& t, int line) {
     return nullptr;
 }
 
+static llvm::Type* lower_array_type(CpuCodegen& cg, const Type& t, int line) {
+    if (t.params.size() != 1) {
+        add_error(cg, line, "Array expects an element type: Array<type, size>");
+        return nullptr;
+    }
+    if (t.array_size < 0) {
+        add_error(cg, line, "uninitialized Array requires a size: Array<type, size>");
+        return nullptr;
+    }
+    llvm::Type* elem_ty = lower_type(cg, t.params[0], line);
+    if (!elem_ty) return nullptr;
+    return llvm::ArrayType::get(elem_ty, static_cast<uint64_t>(t.array_size));
+}
+
 static llvm::Type* lower_type(CpuCodegen& cg, const Type& t, int line) {
     llvm::Type* f32 = llvm::Type::getFloatTy(cg.ctx);
     switch (t.kind) {
@@ -149,9 +163,7 @@ static llvm::Type* lower_type(CpuCodegen& cg, const Type& t, int line) {
         case TypeKind::Buffer:  return llvm::Type::getInt32Ty(cg.ctx);
         case TypeKind::Tuple:   return lower_tuple_type(cg, t, line);
         case TypeKind::Struct:  return lower_struct_type(cg, t, line);
-        case TypeKind::Array:
-            add_error(cg, line, "standalone array type is not supported yet");
-            return nullptr;
+        case TypeKind::Array:   return lower_array_type(cg, t, line);
     }
     return nullptr;
 }
@@ -611,6 +623,79 @@ static llvm::Value* emit_bitcast(CpuCodegen& cg, const Expr& e) {
     return cg.builder.CreateBitCast(v, dst, "bitcast");
 }
 
+static llvm::Value* emit_len(CpuCodegen& cg, const Expr& e) {
+    llvm::Value* v = emit_expr(cg, e.args[0]);
+    llvm::Type* dst = lower_type(cg, e.type, e.line);
+    if (!v) return nullptr;
+    llvm::Type* t = v->getType();
+
+    // TO-DO for types string, dynamic arrays
+
+    auto size = t->isArrayTy() ? llvm::ConstantInt::get(dst, v->getType()->getArrayNumElements()) : nullptr;
+    return size;
+
+}
+static llvm::Value* emit_array(CpuCodegen& cg, const Expr& e) {
+    if (e.args.empty()) {
+        add_error(cg, e.line, "empty array literal is not supported");
+        return nullptr;
+    }
+    std::vector<llvm::Value*> elems;
+    llvm::Type* elem_ty = nullptr;
+    for (const Expr& item : e.args) {
+        llvm::Value* v = emit_expr(cg, item);
+        if (!v) return nullptr;
+        if (!elem_ty) {
+            elem_ty = v->getType();
+        } else if (v->getType() != elem_ty) {
+            add_error(cg, item.line, "array element type mismatch");
+            return nullptr;
+        }
+        elems.push_back(v);
+    }
+
+    auto* arr_ty = llvm::ArrayType::get(elem_ty, elems.size());
+    llvm::Value* agg = llvm::PoisonValue::get(arr_ty);
+    for (unsigned i = 0; i < elems.size(); i++) {
+        agg = cg.builder.CreateInsertValue(agg, elems[i], {i});
+    }
+    return agg;
+}
+
+static llvm::Value* emit_index(CpuCodegen& cg, const Expr& e) {
+    llvm::Value* idx = emit_expr(cg, e.args[1]);
+    if (!idx) return nullptr;
+    llvm::Type* i32_ty = llvm::Type::getInt32Ty(cg.ctx);
+    llvm::Value* zero = llvm::ConstantInt::get(i32_ty, 0);
+
+    if (e.args[0].kind == ExprKind::Ident) {
+        const VarSlot* slot = lookup_var(cg, e.args[0].text);
+        if (!slot) {
+            add_error(cg, e.args[0].line, "undeclared variable '" + e.args[0].text + "'");
+            return nullptr;
+        }
+        auto* arr_ty = llvm::dyn_cast<llvm::ArrayType>(slot->type);
+        if (!arr_ty) {
+            add_error(cg, e.line, "cannot index non-array variable '" + e.args[0].text + "'");
+            return nullptr;
+        }
+        llvm::Value* ptr = cg.builder.CreateInBoundsGEP(arr_ty, slot->ptr, {zero, idx});
+        return cg.builder.CreateLoad(arr_ty->getElementType(), ptr, "elem");
+    }
+
+    llvm::Value* base = emit_expr(cg, e.args[0]);
+    if (!base) return nullptr;
+    auto* arr_ty = llvm::dyn_cast<llvm::ArrayType>(base->getType());
+    if (!arr_ty) {
+        add_error(cg, e.line, "cannot index non-array expression");
+        return nullptr;
+    }
+    llvm::Value* tmp = cg.builder.CreateAlloca(arr_ty, nullptr, "idx.tmp");
+    cg.builder.CreateStore(base, tmp);
+    llvm::Value* ptr = cg.builder.CreateInBoundsGEP(arr_ty, tmp, {zero, idx});
+    return cg.builder.CreateLoad(arr_ty->getElementType(), ptr, "elem");
+}
+
 static llvm::Value* emit_expr(CpuCodegen& cg, const Expr& e) {
     switch (e.kind) {
         case ExprKind::IntLit:      return llvm::ConstantInt::get(llvm::Type::getInt32Ty(cg.ctx), std::stoi(e.text));
@@ -621,15 +706,17 @@ static llvm::Value* emit_expr(CpuCodegen& cg, const Expr& e) {
         case ExprKind::UnaryMinus:  return emit_unary_minus(cg, e);
         case ExprKind::UnaryNot:    return emit_not(cg, e);
         case ExprKind::FieldAccess: return emit_field_access(cg, e);
+        case ExprKind::Index:       return emit_index(cg, e);
         case ExprKind::Call:        return emit_call(cg, e);
         case ExprKind::StaticCall:  return emit_static_call(cg, e);
         case ExprKind::Cast:        return emit_cast(cg, e);
         case ExprKind::Bitcast:     return emit_bitcast(cg, e);
+        case ExprKind::Len:         return emit_len(cg, e);
         case ExprKind::StructLit:   return emit_struct_lit(cg, e);
         case ExprKind::Binary:      return emit_binary(cg, e);
+        case ExprKind::Array:       return emit_array(cg, e);
         case ExprKind::Tuple:
-        case ExprKind::Array:
-            add_error(cg, e.line, "standalone tuple/array expressions are not supported in CPU codegen yet");
+            add_error(cg, e.line, "standalone tuple expressions are not supported in CPU codegen yet");
             return nullptr;
     }
     return nullptr;
@@ -648,14 +735,41 @@ static void emit_return(CpuCodegen& cg, const Stmt& st) {
 
 static void emit_let(CpuCodegen& cg, const Stmt& st) {
     llvm::Value* init_val = st.has_expr ? emit_expr(cg, st.expr) : nullptr;
-    llvm::Type* ty = st.has_type ? lower_type(cg, st.type, st.line)
-                                 : (init_val ? init_val->getType() : nullptr);
+    if (st.has_expr && !init_val) return;
+
+    llvm::Type* ty = nullptr;
+    if (st.has_type && st.type.kind == TypeKind::Array && st.type.array_size < 0 && init_val) {
+        auto* arr_ty = llvm::dyn_cast<llvm::ArrayType>(init_val->getType());
+        llvm::Type* expected_elem = (st.type.params.size() == 1)
+                                        ? lower_type(cg, st.type.params[0], st.line)
+                                        : nullptr;
+        if (!arr_ty || !expected_elem || arr_ty->getElementType() != expected_elem) {
+            add_error(cg, st.line, "Array initializer type does not match Array<" +
+                                   (st.type.params.empty() ? "" : st.type.params[0].name) + ">");
+            return;
+        }
+        ty = arr_ty;
+    } else if (st.has_type) {
+        ty = lower_type(cg, st.type, st.line);
+        if (!ty) return;
+        if (init_val && init_val->getType() != ty) {
+            add_error(cg, st.line, "initializer type mismatch for local '" + st.name + "'");
+            return;
+        }
+    } else if (init_val) {
+        ty = init_val->getType();
+    }
+
     if (!ty) {
         add_error(cg, st.line, "cannot determine type for local '" + st.name + "'");
         return;
     }
     llvm::Value* slot = cg.builder.CreateAlloca(ty, nullptr, st.name);
-    if (init_val) cg.builder.CreateStore(init_val, slot);
+    if (init_val) {
+        cg.builder.CreateStore(init_val, slot);
+    } else {
+        cg.builder.CreateStore(llvm::Constant::getNullValue(ty), slot);
+    }
     cg.locals[st.name] = {slot, ty};
 }
 
@@ -667,6 +781,26 @@ static void emit_assign(CpuCodegen& cg, const Stmt& st) {
     }
     llvm::Value* rhs = emit_expr(cg, st.expr);
     if (rhs) cg.builder.CreateStore(rhs, slot->ptr);
+}
+
+static void emit_index_assign(CpuCodegen& cg, const Stmt& st) {
+    const VarSlot* slot = lookup_var(cg, st.name);
+    if (!slot) {
+        add_error(cg, st.line, "assignment to undeclared variable '" + st.name + "'");
+        return;
+    }
+    auto* arr_ty = llvm::dyn_cast<llvm::ArrayType>(slot->type);
+    if (!arr_ty) {
+        add_error(cg, st.line, "cannot index-assign non-array variable '" + st.name + "'");
+        return;
+    }
+    llvm::Value* idx = emit_expr(cg, st.args[0]);
+    llvm::Value* rhs = emit_expr(cg, st.expr);
+    if (!idx || !rhs) return;
+
+    llvm::Value* zero = llvm::ConstantInt::get(llvm::Type::getInt32Ty(cg.ctx), 0);
+    llvm::Value* ptr = cg.builder.CreateInBoundsGEP(arr_ty, slot->ptr, {zero, idx});
+    cg.builder.CreateStore(rhs, ptr);
 }
 
 static void emit_draw(CpuCodegen& cg, const Stmt& st) {
@@ -790,8 +924,9 @@ static void emit_stmt(CpuCodegen& cg, const Stmt& st) {
     switch (st.kind) {
         case StmtKind::Return: emit_return(cg, st); break;
         case StmtKind::Let:    emit_let(cg, st); break;
-        case StmtKind::Assign: emit_assign(cg, st); break;
-        case StmtKind::Draw:   emit_draw(cg, st); break;
+        case StmtKind::Assign:      emit_assign(cg, st); break;
+        case StmtKind::IndexAssign: emit_index_assign(cg, st); break;
+        case StmtKind::Draw:        emit_draw(cg, st); break;
         case StmtKind::Expr:   if (st.has_expr) emit_expr(cg, st.expr); break;
         case StmtKind::If:     emit_if(cg, st); break;
         case StmtKind::Else:   break;

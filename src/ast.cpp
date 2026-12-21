@@ -23,6 +23,9 @@ static std::string format_type(const Type& t) {
             if (i > 0) s += ", ";
             s += format_type(t.params[i]);
         }
+        if (t.kind == TypeKind::Array && t.array_size >= 0) {
+            s += ", " + std::to_string(t.array_size);
+        }
         s += ">";
     }
     return s;
@@ -62,6 +65,10 @@ static void print_expr(const Expr& e, int indent) {
         case ExprKind::FieldAccess:
             std::cout << "FieldAccess(." << e.text << ")\n";
             if (!e.args.empty()) print_expr(e.args[0], indent + 1);
+            break;
+        case ExprKind::Index:
+            std::cout << "Index\n";
+            for (const Expr& a : e.args) print_expr(a, indent + 1);
             break;
         case ExprKind::Call:
             std::cout << "Call(" << e.text << ")\n";
@@ -113,6 +120,11 @@ static void print_stmt(const Stmt& s, int indent) {
             break;
         case StmtKind::Assign:
             std::cout << "Assign " << s.name << "\n";
+            if (s.has_expr) print_expr(s.expr, indent + 1);
+            break;
+        case StmtKind::IndexAssign:
+            std::cout << "IndexAssign " << s.name << "\n";
+            if (!s.args.empty()) print_expr(s.args[0], indent + 1);
             if (s.has_expr) print_expr(s.expr, indent + 1);
             break;
         case StmtKind::Draw:

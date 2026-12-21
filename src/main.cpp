@@ -134,7 +134,7 @@ int main(int argc, char** argv) {
     }
 
     if (!modules.empty()) {
-        print_ast(modules.back().ast);
+       // print_ast(modules.back().ast);
     }
 
     bool uses_std = false;

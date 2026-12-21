@@ -18,5 +18,4 @@ fn print_int(n: int) {
         n = -n;
     }
     print_int_rec(n);
-    putchar(10);
 }

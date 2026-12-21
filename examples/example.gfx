@@ -8,6 +8,26 @@ struct Vertex {
 extern fn getpid() -> int;
 extern fn putchar(c: int) -> int;
 extern fn puts(s: string) -> int;
+
+// enum Color {
+//     Red,
+//     Green,
+//     Blue,
+// }
+
+// typed enum MyEnum<string> {
+//     A = "fdsa",
+//     B = "hello",
+//     C = "world",
+// }
+
+// tagged union MyUnion {
+//     a: int,
+//     b: float,
+// }
+
+
+
 pipeline TrianglePipeline {
 
     input v: Vertex;
@@ -26,9 +46,11 @@ pipeline TrianglePipeline {
 let cube_mesh : Buffer<Vertex>;
 
 
+
 fn init() {
     window(1280, 720, "GFXlang ");
     // GPU Resource Allocation
+    
     cube_mesh = Buffer<Vertex>::from([
         Vertex { pos: vec3(-0.5, -0.5, 0.5), col: vec3(1.0, 0.0, 0.0) },
         Vertex { pos: vec3( 0.5, -0.5, 0.5), col: vec3(0.0, 1.0, 0.0) },
@@ -38,8 +60,24 @@ fn init() {
     let a : float = 3.14;
     let b : int = 42;
     let c : int =  cast<int>(a) + b;
-    io::print_int(c);
-    io::puts("Hello from GFXlang!");
+
+    let d : Array<int> = [1, 2, 3, 4, 5];
+    let x : int = len(d);
+    io::print_str("array len: ");
+    io::print_int(x);
+    io::putchar(10);
+    io::print_str("------");
+    io::putchar(10);
+    for(let i : int = 0; i < x; i = i +1)
+    {
+        d[i] = d[i] * 2;
+    }
+    for(let i : int = 0; i < x; i = i +1)
+    {
+        io::print_int(d[i]);
+        io::putchar(10);
+
+    }
 }
 
 fn loop(dt: float) {
