@@ -68,6 +68,7 @@ pkg_check_modules(EPOXY REQUIRED IMPORTED_TARGET epoxy)
 
 add_library(gfx_runtime STATIC
     runtime/gfx_runtime.c
+    runtime/gfx_arena.c
     runtime/opengl/opengl.c
     runtime/opengl/x11/x11.c
 )

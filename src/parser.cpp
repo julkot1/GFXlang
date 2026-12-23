@@ -231,12 +231,17 @@ static Expr parse_static_call(Parser& p, const Token& name) {
 
     expect(p, TokenKind::ColonColon, "'::'");
     Token method = expect(p, TokenKind::Ident, "method name");
+    std::vector<Type> method_type_args;
+    if (match(p, TokenKind::Lt)) {
+        method_type_args = parse_type_list(p, TokenKind::Gt, "'>'");
+    }
     expect(p, TokenKind::LParen, "'('");
 
     Expr e;
     e.kind = ExprKind::StaticCall;
     e.type = receiver;
     e.text = method.text;
+    e.type_args = std::move(method_type_args);
     e.args = parse_expr_list(p, TokenKind::RParen, "')'");
     e.line = name.line;
     return e;

@@ -1,0 +1,76 @@
+@import std::io;
+
+struct Vertex {
+    pos: vec3,
+    col: vec3,
+}
+
+pipeline TrianglePipeline {
+    input v: Vertex;
+
+    fn vertex -> (vec4, vec3) {
+        return (vec4(v.pos, 1.0), v.col);
+    }
+
+    fn fragment(col: vec3) -> vec4 {
+        return vec4(col, 1.0);
+    }
+}
+
+let level_arena: Arena;
+let mesh: Buffer<Vertex>;
+
+// Works with BOTH fixed stack Array<int, N> and arena-allocated Array<int>
+fn sum(nums: Array<int>) -> int {
+    let total: int = 0;
+    for (let i: int = 0; i < len(nums); i = i + 1) {
+        total = total + nums[i];
+    }
+    return total;
+}
+
+fn make_sequence(a: Arena, n: int) -> Array<int> {
+    let nums: Array<int> = a::alloc<int>(n);
+    for (let i: int = 0; i < len(nums); i = i + 1) {
+        nums[i] = (i + 1) * 10;
+    }
+    return nums;
+}
+
+fn init() {
+    window(1280, 720, "GFXlang Arena Example");
+
+    // Create an arena for scene/init allocations
+    level_arena = Arena::new();
+
+    // Allocate a runtime-sized Array<Vertex> in the arena and upload it to the GPU
+    let verts: Array<Vertex> = level_arena::alloc<Vertex>(3);
+    verts[0] = Vertex { pos: vec3(-0.5, -0.5, 0.5), col: vec3(1.0, 0.0, 0.0) };
+    verts[1] = Vertex { pos: vec3( 0.5, -0.5, 0.5), col: vec3(0.0, 1.0, 0.0) };
+    verts[2] = Vertex { pos: vec3( 0.0,  0.5, 0.5), col: vec3(0.0, 0.0, 1.0) };
+    mesh = Buffer<Vertex>::from(verts);
+
+    // Same `sum(Array<int>)` function accepts fixed stack arrays, literals, and arena arrays
+    let fixed: Array<int, 3> = [1, 2, 3];
+    let dyn: Array<int> = make_sequence(level_arena, 5);
+
+    io::print_int(sum(fixed));       // 6
+    io::putchar(10);
+    io::print_int(sum([4, 5, 6]));   // 15
+    io::putchar(10);
+    io::print_int(sum(dyn));         // 150
+    io::putchar(10);
+
+    // Reset keeps backing memory for reuse; free releases it back to the OS
+    level_arena::reset();
+    level_arena::free();
+}
+
+fn loop(dt: float) {
+    // Built-in `frame` arena resets automatically after each loop() tick
+    let scratch: Array<float> = frame::alloc<float>(16);
+    scratch[0] = dt;
+
+    clear(vec4(0.08, 0.09, 0.11, 1.0));
+    draw TrianglePipeline(mesh);
+}

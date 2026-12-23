@@ -36,6 +36,10 @@ struct CpuCodegen {
     std::unordered_map<std::string, VarSlot> locals;
     std::unordered_map<std::string, std::unordered_map<std::string, llvm::Function*>> mod_functions;
 
+    llvm::StructType* arena_ty = nullptr;
+    std::unordered_map<llvm::Type*, llvm::StructType*> dyn_array_types;
+    std::unordered_map<llvm::StructType*, llvm::Type*> dyn_array_elem_types;
+
     llvm::Function* rt_window = nullptr;
     llvm::Function* rt_clear = nullptr;
     llvm::Function* rt_create_buffer = nullptr;
@@ -44,6 +48,13 @@ struct CpuCodegen {
     llvm::Function* rt_print_f32 = nullptr;
     llvm::Function* rt_print_str = nullptr;
     llvm::Function* rt_print_vec = nullptr;
+
+    llvm::Function* rt_arena_new = nullptr;
+    llvm::Function* rt_arena_alloc = nullptr;
+    llvm::Function* rt_arena_reset = nullptr;
+    llvm::Function* rt_arena_free = nullptr;
+    llvm::Function* rt_frame_arena = nullptr;
+    llvm::Function* rt_frame_reset = nullptr;
 
     std::vector<std::string>* errors = nullptr;
 
@@ -132,17 +143,90 @@ static llvm::Type* lower_struct_type(CpuCodegen& cg, const Type& t, int line) {
     return nullptr;
 }
 
+static llvm::StructType* get_arena_type(CpuCodegen& cg) {
+    if (!cg.arena_ty) {
+        llvm::Type* ptr_ty = llvm::PointerType::getUnqual(cg.ctx);
+        cg.arena_ty = llvm::StructType::create(cg.ctx, {ptr_ty}, "gfx.Arena");
+    }
+    return cg.arena_ty;
+}
+
+static llvm::StructType* get_dyn_array_type(CpuCodegen& cg, llvm::Type* elem_ty) {
+    auto it = cg.dyn_array_types.find(elem_ty);
+    if (it != cg.dyn_array_types.end()) return it->second;
+
+    llvm::Type* ptr_ty = llvm::PointerType::getUnqual(cg.ctx);
+    llvm::Type* i32_ty = llvm::Type::getInt32Ty(cg.ctx);
+    llvm::StructType* st = llvm::StructType::create(cg.ctx, {ptr_ty, i32_ty}, "gfx.Array");
+    cg.dyn_array_types[elem_ty] = st;
+    cg.dyn_array_elem_types[st] = elem_ty;
+    return st;
+}
+
+static llvm::Type* get_dyn_array_elem_type(const CpuCodegen& cg, llvm::Type* ty) {
+    auto* st = llvm::dyn_cast<llvm::StructType>(ty);
+    if (!st) return nullptr;
+    auto it = cg.dyn_array_elem_types.find(st);
+    return (it != cg.dyn_array_elem_types.end()) ? it->second : nullptr;
+}
+
+static llvm::AllocaInst* create_entry_alloca(CpuCodegen& cg, llvm::Type* ty, const std::string& name) {
+    llvm::Function* fn = cg.builder.GetInsertBlock()->getParent();
+    llvm::IRBuilder<> tmp_builder(&fn->getEntryBlock(), fn->getEntryBlock().begin());
+    return tmp_builder.CreateAlloca(ty, nullptr, name);
+}
+
+static llvm::Value* coerce_to_type(CpuCodegen& cg, llvm::Value* val, llvm::Type* dst_ty,
+                                   const Expr* src_expr) {
+    if (!val || !dst_ty) return nullptr;
+    if (val->getType() == dst_ty) return val;
+
+    llvm::Type* dst_elem = get_dyn_array_elem_type(cg, dst_ty);
+    auto* src_arr = llvm::dyn_cast<llvm::ArrayType>(val->getType());
+    if (dst_elem && src_arr && src_arr->getElementType() == dst_elem) {
+        llvm::Value* data_ptr = nullptr;
+        if (src_expr && src_expr->kind == ExprKind::Ident) {
+            if (const VarSlot* slot = lookup_var(cg, src_expr->text)) {
+                if (slot->type == src_arr) {
+                    data_ptr = slot->ptr;
+                }
+            }
+        }
+        if (!data_ptr) {
+            data_ptr = create_entry_alloca(cg, src_arr, "arr.view");
+            cg.builder.CreateStore(val, data_ptr);
+        }
+        llvm::Type* i32_ty = llvm::Type::getInt32Ty(cg.ctx);
+        llvm::Value* len_val = llvm::ConstantInt::get(i32_ty, src_arr->getNumElements());
+        llvm::Value* agg = llvm::PoisonValue::get(dst_ty);
+        agg = cg.builder.CreateInsertValue(agg, data_ptr, {0});
+        agg = cg.builder.CreateInsertValue(agg, len_val, {1}, "arr.view");
+        return agg;
+    }
+
+    return val;
+}
+
+static llvm::Value* pack_arena(CpuCodegen& cg, llvm::Value* raw_ptr) {
+    llvm::StructType* aty = get_arena_type(cg);
+    llvm::Value* agg = llvm::PoisonValue::get(aty);
+    return cg.builder.CreateInsertValue(agg, raw_ptr, {0}, "arena");
+}
+
+static llvm::Value* unpack_arena(CpuCodegen& cg, llvm::Value* arena_val) {
+    return cg.builder.CreateExtractValue(arena_val, {0}, "arena.ptr");
+}
+
 static llvm::Type* lower_array_type(CpuCodegen& cg, const Type& t, int line) {
     if (t.params.size() != 1) {
-        add_error(cg, line, "Array expects an element type: Array<type, size>");
-        return nullptr;
-    }
-    if (t.array_size < 0) {
-        add_error(cg, line, "uninitialized Array requires a size: Array<type, size>");
+        add_error(cg, line, "Array expects an element type: Array<type> or Array<type, size>");
         return nullptr;
     }
     llvm::Type* elem_ty = lower_type(cg, t.params[0], line);
     if (!elem_ty) return nullptr;
+    if (t.array_size < 0) {
+        return get_dyn_array_type(cg, elem_ty);
+    }
     return llvm::ArrayType::get(elem_ty, static_cast<uint64_t>(t.array_size));
 }
 
@@ -161,6 +245,7 @@ static llvm::Type* lower_type(CpuCodegen& cg, const Type& t, int line) {
         case TypeKind::Matrix3: return llvm::ArrayType::get(llvm::ArrayType::get(f32, 3), 3);
         case TypeKind::Matrix4: return llvm::ArrayType::get(llvm::ArrayType::get(f32, 4), 4);
         case TypeKind::Buffer:  return llvm::Type::getInt32Ty(cg.ctx);
+        case TypeKind::Arena:   return get_arena_type(cg);
         case TypeKind::Tuple:   return lower_tuple_type(cg, t, line);
         case TypeKind::Struct:  return lower_struct_type(cg, t, line);
         case TypeKind::Array:   return lower_array_type(cg, t, line);
@@ -216,6 +301,36 @@ static void declare_runtime(CpuCodegen& cg) {
         llvm::Function::ExternalLinkage, PRINT_VEC_FUNC_NAME, cg.mod);
 }
 
+static void declare_arena_runtime(CpuCodegen& cg) {
+    llvm::Type* void_ty = llvm::Type::getVoidTy(cg.ctx);
+    llvm::Type* i64_ty  = llvm::Type::getInt64Ty(cg.ctx);
+    llvm::Type* ptr_ty  = llvm::PointerType::getUnqual(cg.ctx);
+
+    cg.rt_arena_new = llvm::Function::Create(
+        llvm::FunctionType::get(ptr_ty, {i64_ty}, false),
+        llvm::Function::ExternalLinkage, ARENA_NEW_FUNC_NAME, cg.mod);
+
+    cg.rt_arena_alloc = llvm::Function::Create(
+        llvm::FunctionType::get(ptr_ty, {ptr_ty, i64_ty, i64_ty}, false),
+        llvm::Function::ExternalLinkage, ARENA_ALLOC_FUNC_NAME, cg.mod);
+
+    cg.rt_arena_reset = llvm::Function::Create(
+        llvm::FunctionType::get(void_ty, {ptr_ty}, false),
+        llvm::Function::ExternalLinkage, ARENA_RESET_FUNC_NAME, cg.mod);
+
+    cg.rt_arena_free = llvm::Function::Create(
+        llvm::FunctionType::get(void_ty, {ptr_ty}, false),
+        llvm::Function::ExternalLinkage, ARENA_FREE_FUNC_NAME, cg.mod);
+
+    cg.rt_frame_arena = llvm::Function::Create(
+        llvm::FunctionType::get(ptr_ty, {}, false),
+        llvm::Function::ExternalLinkage, FRAME_ARENA_FUNC_NAME, cg.mod);
+
+    cg.rt_frame_reset = llvm::Function::Create(
+        llvm::FunctionType::get(void_ty, {}, false),
+        llvm::Function::ExternalLinkage, FRAME_RESET_FUNC_NAME, cg.mod);
+}
+
 static void emit_structs(CpuCodegen& cg, const std::vector<LoadedModule>& modules) {
     for (const LoadedModule& m : modules) {
         for (const StructDecl& st : m.ast.structs) {
@@ -263,6 +378,10 @@ static llvm::Value* emit_expr(CpuCodegen& cg, const Expr& e);
 static llvm::Value* emit_ident(CpuCodegen& cg, const Expr& e) {
     const VarSlot* slot = lookup_var(cg, e.text);
     if (!slot) {
+        if (e.text == FRAME_ARENA_NAME) {
+            llvm::Value* ptr = cg.builder.CreateCall(cg.rt_frame_arena, {}, "frame.arena");
+            return pack_arena(cg, ptr);
+        }
         add_error(cg, e.line, "undeclared variable '" + e.text + "'");
         return nullptr;
     }
@@ -370,10 +489,14 @@ static llvm::Value* emit_print_call(CpuCodegen& cg, const Expr& e) {
 }
 
 static llvm::Value* emit_fn_call(CpuCodegen& cg, llvm::Function* fn, const Expr& e) {
+    llvm::FunctionType* fn_ty = fn->getFunctionType();
     std::vector<llvm::Value*> args;
-    for (const Expr& arg : e.args) {
-        llvm::Value* v = emit_expr(cg, arg);
+    for (size_t i = 0; i < e.args.size(); i++) {
+        llvm::Value* v = emit_expr(cg, e.args[i]);
         if (!v) return nullptr;
+        if (i < fn_ty->getNumParams()) {
+            v = coerce_to_type(cg, v, fn_ty->getParamType(i), &e.args[i]);
+        }
         args.push_back(v);
     }
     return cg.builder.CreateCall(fn, args);
@@ -403,32 +526,167 @@ static llvm::Value* emit_call(CpuCodegen& cg, const Expr& e) {
 }
 
 static llvm::Value* emit_buffer_from(CpuCodegen& cg, const Expr& e) {
-    if (e.type.params.size() != 1 || e.args.size() != 1 || e.args[0].kind != ExprKind::Array) {
-        add_error(cg, e.line, "Buffer<T>::from() expects a single array literal");
+    if (e.type.params.size() != 1 || e.args.size() != 1) {
+        add_error(cg, e.line, "Buffer<T>::from() expects a single array");
         return nullptr;
     }
     llvm::Type* elem_ty = lower_type(cg, e.type.params[0], e.line);
     if (!elem_ty) return nullptr;
 
-    const Expr& arr_expr = e.args[0];
-    uint64_t count = arr_expr.args.size();
-    llvm::ArrayType* arr_ty = llvm::ArrayType::get(elem_ty, count);
-    llvm::Value* buf_ptr = cg.builder.CreateAlloca(arr_ty, nullptr, "buf_data");
-
     llvm::Type* i32_ty = llvm::Type::getInt32Ty(cg.ctx);
-    llvm::Value* zero = llvm::ConstantInt::get(i32_ty, 0);
-    for (uint64_t i = 0; i < count; i++) {
-        llvm::Value* elem_val = emit_expr(cg, arr_expr.args[i]);
-        if (!elem_val) return nullptr;
-        llvm::Value* idx = llvm::ConstantInt::get(i32_ty, i);
-        llvm::Value* slot = cg.builder.CreateInBoundsGEP(arr_ty, buf_ptr, {zero, idx});
-        cg.builder.CreateStore(elem_val, slot);
+    llvm::Type* i64_ty = llvm::Type::getInt64Ty(cg.ctx);
+
+    if (e.args[0].kind == ExprKind::Array) {
+        const Expr& arr_expr = e.args[0];
+        uint64_t count = arr_expr.args.size();
+        llvm::ArrayType* arr_ty = llvm::ArrayType::get(elem_ty, count);
+        llvm::Value* buf_ptr = create_entry_alloca(cg, arr_ty, "buf_data");
+
+        llvm::Value* zero = llvm::ConstantInt::get(i32_ty, 0);
+        for (uint64_t i = 0; i < count; i++) {
+            llvm::Value* elem_val = emit_expr(cg, arr_expr.args[i]);
+            if (!elem_val) return nullptr;
+            llvm::Value* idx = llvm::ConstantInt::get(i32_ty, i);
+            llvm::Value* slot = cg.builder.CreateInBoundsGEP(arr_ty, buf_ptr, {zero, idx});
+            cg.builder.CreateStore(elem_val, slot);
+        }
+
+        uint64_t byte_size = cg.mod.getDataLayout().getTypeAllocSize(arr_ty);
+        llvm::Value* size_val = llvm::ConstantInt::get(i64_ty, byte_size);
+        llvm::Value* count_val = llvm::ConstantInt::get(i32_ty, count);
+        return cg.builder.CreateCall(cg.rt_create_buffer, {buf_ptr, size_val, count_val}, "buf_handle");
     }
 
-    uint64_t byte_size = cg.mod.getDataLayout().getTypeAllocSize(arr_ty);
-    llvm::Value* size_val = llvm::ConstantInt::get(llvm::Type::getInt64Ty(cg.ctx), byte_size);
-    llvm::Value* count_val = llvm::ConstantInt::get(i32_ty, count);
-    return cg.builder.CreateCall(cg.rt_create_buffer, {buf_ptr, size_val, count_val}, "buf_handle");
+    llvm::Value* src = emit_expr(cg, e.args[0]);
+    if (!src) return nullptr;
+
+    llvm::StructType* dyn_ty = get_dyn_array_type(cg, elem_ty);
+    src = coerce_to_type(cg, src, dyn_ty, &e.args[0]);
+
+    if (src->getType() == dyn_ty) {
+        llvm::Value* data_ptr = cg.builder.CreateExtractValue(src, {0}, "arr.ptr");
+        llvm::Value* count_val = cg.builder.CreateExtractValue(src, {1}, "arr.len");
+        uint64_t elem_bytes = cg.mod.getDataLayout().getTypeAllocSize(elem_ty);
+        llvm::Value* count_i64 = cg.builder.CreateSExt(count_val, i64_ty);
+        llvm::Value* byte_size = cg.builder.CreateMul(
+            count_i64, llvm::ConstantInt::get(i64_ty, elem_bytes), "buf.bytes");
+        return cg.builder.CreateCall(cg.rt_create_buffer, {data_ptr, byte_size, count_val}, "buf_handle");
+    }
+
+    add_error(cg, e.line, "Buffer<T>::from() expects an Array<T> or Array<T, N> with matching element type");
+    return nullptr;
+}
+
+static llvm::Value* emit_arena_alloc_array(CpuCodegen& cg, llvm::Value* arena_ptr, const Expr& e) {
+    if (e.type_args.size() != 1) {
+        add_error(cg, e.line, "alloc expects a single type argument: arena::alloc<T>(count)");
+        return nullptr;
+    }
+    if (e.args.size() != 1) {
+        add_error(cg, e.line, "alloc<T>(count) expects 1 count argument");
+        return nullptr;
+    }
+
+    llvm::Type* elem_ty = lower_type(cg, e.type_args[0], e.line);
+    if (!elem_ty) return nullptr;
+
+    llvm::Value* count_val = emit_expr(cg, e.args[0]);
+    if (!count_val) return nullptr;
+    if (!count_val->getType()->isIntegerTy(32)) {
+        add_error(cg, e.args[0].line, "alloc<T>(count) expects an int count");
+        return nullptr;
+    }
+
+    llvm::Type* i32_ty = llvm::Type::getInt32Ty(cg.ctx);
+    llvm::Type* i64_ty = llvm::Type::getInt64Ty(cg.ctx);
+    llvm::Value* zero32 = llvm::ConstantInt::get(i32_ty, 0);
+    llvm::Value* is_neg = cg.builder.CreateICmpSLT(count_val, zero32);
+    llvm::Value* safe_count = cg.builder.CreateSelect(is_neg, zero32, count_val, "alloc.count");
+
+    const llvm::DataLayout& dl = cg.mod.getDataLayout();
+    uint64_t elem_size = dl.getTypeAllocSize(elem_ty);
+    uint64_t elem_align = dl.getABITypeAlign(elem_ty).value();
+
+    llvm::Value* count_i64 = cg.builder.CreateZExt(safe_count, i64_ty);
+    llvm::Value* total_bytes = cg.builder.CreateMul(
+        count_i64, llvm::ConstantInt::get(i64_ty, elem_size), "alloc.bytes");
+    llvm::Value* align_val = llvm::ConstantInt::get(i64_ty, elem_align);
+
+    llvm::Value* raw_ptr = cg.builder.CreateCall(
+        cg.rt_arena_alloc, {arena_ptr, total_bytes, align_val}, "arena.mem");
+
+    llvm::StructType* arr_ty = get_dyn_array_type(cg, elem_ty);
+    llvm::Value* arr = llvm::PoisonValue::get(arr_ty);
+    arr = cg.builder.CreateInsertValue(arr, raw_ptr, {0});
+    arr = cg.builder.CreateInsertValue(arr, safe_count, {1}, "arr");
+    return arr;
+}
+
+static llvm::Value* emit_arena_new(CpuCodegen& cg, const Expr& e) {
+    if (e.args.size() > 1) {
+        add_error(cg, e.line, "Arena::new() expects 0 or 1 (initial_bytes) argument");
+        return nullptr;
+    }
+    llvm::Type* i64_ty = llvm::Type::getInt64Ty(cg.ctx);
+    llvm::Value* cap_val = llvm::ConstantInt::get(i64_ty, 0);
+    if (e.args.size() == 1) {
+        llvm::Value* arg = emit_expr(cg, e.args[0]);
+        if (!arg) return nullptr;
+        if (!arg->getType()->isIntegerTy()) {
+            add_error(cg, e.args[0].line, "Arena::new(initial_bytes) expects an int");
+            return nullptr;
+        }
+        llvm::Value* zero32 = llvm::ConstantInt::get(arg->getType(), 0);
+        llvm::Value* safe = cg.builder.CreateSelect(
+            cg.builder.CreateICmpSLT(arg, zero32), zero32, arg);
+        cap_val = cg.builder.CreateZExt(safe, i64_ty);
+    }
+    llvm::Value* raw_ptr = cg.builder.CreateCall(cg.rt_arena_new, {cap_val}, "arena.new");
+    return pack_arena(cg, raw_ptr);
+}
+
+static llvm::Value* emit_arena_instance_call(CpuCodegen& cg, const VarSlot* slot, const Expr& e) {
+    llvm::Value* arena_val = cg.builder.CreateLoad(slot->type, slot->ptr, e.type.name);
+    llvm::Value* arena_ptr = unpack_arena(cg, arena_val);
+
+    if (e.text == METHOD_ALLOC) {
+        return emit_arena_alloc_array(cg, arena_ptr, e);
+    }
+    if (e.text == METHOD_RESET) {
+        if (!e.args.empty()) {
+            add_error(cg, e.line, "Arena::reset() takes no arguments");
+            return nullptr;
+        }
+        return cg.builder.CreateCall(cg.rt_arena_reset, {arena_ptr});
+    }
+    if (e.text == METHOD_FREE) {
+        if (!e.args.empty()) {
+            add_error(cg, e.line, "Arena::free() takes no arguments");
+            return nullptr;
+        }
+        llvm::Value* call = cg.builder.CreateCall(cg.rt_arena_free, {arena_ptr});
+        cg.builder.CreateStore(llvm::Constant::getNullValue(slot->type), slot->ptr);
+        return call;
+    }
+
+    add_error(cg, e.line, "Arena has no method '" + e.text + "'");
+    return nullptr;
+}
+
+static llvm::Value* emit_frame_call(CpuCodegen& cg, const Expr& e) {
+    if (e.text == METHOD_ALLOC) {
+        llvm::Value* arena_ptr = cg.builder.CreateCall(cg.rt_frame_arena, {}, "frame.arena");
+        return emit_arena_alloc_array(cg, arena_ptr, e);
+    }
+    if (e.text == METHOD_RESET) {
+        if (!e.args.empty()) {
+            add_error(cg, e.line, "frame::reset() takes no arguments");
+            return nullptr;
+        }
+        return cg.builder.CreateCall(cg.rt_frame_reset, {});
+    }
+    add_error(cg, e.line, "frame arena has no method '" + e.text + "'");
+    return nullptr;
 }
 
 static llvm::Value* emit_module_call(CpuCodegen& cg, const Expr& e) {
@@ -450,6 +708,16 @@ static llvm::Value* emit_static_call(CpuCodegen& cg, const Expr& e) {
     if (e.type.kind == TypeKind::Buffer && e.text == METHOD_FROM) {
         return emit_buffer_from(cg, e);
     }
+    if (e.type.kind == TypeKind::Arena && e.text == METHOD_NEW) {
+        return emit_arena_new(cg, e);
+    }
+    if (const VarSlot* slot = lookup_var(cg, e.type.name)) {
+        if (slot->type == get_arena_type(cg)) {
+            return emit_arena_instance_call(cg, slot, e);
+        }
+    } else if (e.type.name == FRAME_ARENA_NAME) {
+        return emit_frame_call(cg, e);
+    }
     return emit_module_call(cg, e);
 }
 
@@ -470,6 +738,7 @@ static llvm::Value* emit_struct_lit(CpuCodegen& cg, const Expr& e) {
         }
         llvm::Value* val = emit_expr(cg, e.args[i]);
         if (!val) return nullptr;
+        val = coerce_to_type(cg, val, sit->second->getElementType(static_cast<unsigned>(field_idx)), &e.args[i]);
         agg = cg.builder.CreateInsertValue(agg, val, {static_cast<unsigned>(field_idx)});
     }
     return agg;
@@ -626,14 +895,18 @@ static llvm::Value* emit_bitcast(CpuCodegen& cg, const Expr& e) {
 static llvm::Value* emit_len(CpuCodegen& cg, const Expr& e) {
     llvm::Value* v = emit_expr(cg, e.args[0]);
     llvm::Type* dst = lower_type(cg, e.type, e.line);
-    if (!v) return nullptr;
+    if (!v || !dst) return nullptr;
     llvm::Type* t = v->getType();
 
-    // TO-DO for types string, dynamic arrays
+    if (get_dyn_array_elem_type(cg, t)) {
+        return cg.builder.CreateExtractValue(v, {1}, "arr.len");
+    }
+    if (t->isArrayTy()) {
+        return llvm::ConstantInt::get(dst, t->getArrayNumElements());
+    }
 
-    auto size = t->isArrayTy() ? llvm::ConstantInt::get(dst, v->getType()->getArrayNumElements()) : nullptr;
-    return size;
-
+    add_error(cg, e.line, "len() expects an Array");
+    return nullptr;
 }
 static llvm::Value* emit_array(CpuCodegen& cg, const Expr& e) {
     if (e.args.empty()) {
@@ -674,6 +947,12 @@ static llvm::Value* emit_index(CpuCodegen& cg, const Expr& e) {
             add_error(cg, e.args[0].line, "undeclared variable '" + e.args[0].text + "'");
             return nullptr;
         }
+        if (llvm::Type* elem_ty = get_dyn_array_elem_type(cg, slot->type)) {
+            llvm::Value* arr = cg.builder.CreateLoad(slot->type, slot->ptr, e.args[0].text);
+            llvm::Value* data_ptr = cg.builder.CreateExtractValue(arr, {0}, "arr.ptr");
+            llvm::Value* ptr = cg.builder.CreateInBoundsGEP(elem_ty, data_ptr, {idx});
+            return cg.builder.CreateLoad(elem_ty, ptr, "elem");
+        }
         auto* arr_ty = llvm::dyn_cast<llvm::ArrayType>(slot->type);
         if (!arr_ty) {
             add_error(cg, e.line, "cannot index non-array variable '" + e.args[0].text + "'");
@@ -685,6 +964,11 @@ static llvm::Value* emit_index(CpuCodegen& cg, const Expr& e) {
 
     llvm::Value* base = emit_expr(cg, e.args[0]);
     if (!base) return nullptr;
+    if (llvm::Type* elem_ty = get_dyn_array_elem_type(cg, base->getType())) {
+        llvm::Value* data_ptr = cg.builder.CreateExtractValue(base, {0}, "arr.ptr");
+        llvm::Value* ptr = cg.builder.CreateInBoundsGEP(elem_ty, data_ptr, {idx});
+        return cg.builder.CreateLoad(elem_ty, ptr, "elem");
+    }
     auto* arr_ty = llvm::dyn_cast<llvm::ArrayType>(base->getType());
     if (!arr_ty) {
         add_error(cg, e.line, "cannot index non-array expression");
@@ -738,23 +1022,15 @@ static void emit_let(CpuCodegen& cg, const Stmt& st) {
     if (st.has_expr && !init_val) return;
 
     llvm::Type* ty = nullptr;
-    if (st.has_type && st.type.kind == TypeKind::Array && st.type.array_size < 0 && init_val) {
-        auto* arr_ty = llvm::dyn_cast<llvm::ArrayType>(init_val->getType());
-        llvm::Type* expected_elem = (st.type.params.size() == 1)
-                                        ? lower_type(cg, st.type.params[0], st.line)
-                                        : nullptr;
-        if (!arr_ty || !expected_elem || arr_ty->getElementType() != expected_elem) {
-            add_error(cg, st.line, "Array initializer type does not match Array<" +
-                                   (st.type.params.empty() ? "" : st.type.params[0].name) + ">");
-            return;
-        }
-        ty = arr_ty;
-    } else if (st.has_type) {
+    if (st.has_type) {
         ty = lower_type(cg, st.type, st.line);
         if (!ty) return;
-        if (init_val && init_val->getType() != ty) {
-            add_error(cg, st.line, "initializer type mismatch for local '" + st.name + "'");
-            return;
+        if (init_val) {
+            init_val = coerce_to_type(cg, init_val, ty, &st.expr);
+            if (init_val->getType() != ty) {
+                add_error(cg, st.line, "initializer type mismatch for local '" + st.name + "'");
+                return;
+            }
         }
     } else if (init_val) {
         ty = init_val->getType();
@@ -780,7 +1056,13 @@ static void emit_assign(CpuCodegen& cg, const Stmt& st) {
         return;
     }
     llvm::Value* rhs = emit_expr(cg, st.expr);
-    if (rhs) cg.builder.CreateStore(rhs, slot->ptr);
+    if (!rhs) return;
+    rhs = coerce_to_type(cg, rhs, slot->type, &st.expr);
+    if (rhs->getType() != slot->type) {
+        add_error(cg, st.line, "type mismatch in assignment to '" + st.name + "'");
+        return;
+    }
+    cg.builder.CreateStore(rhs, slot->ptr);
 }
 
 static void emit_index_assign(CpuCodegen& cg, const Stmt& st) {
@@ -789,15 +1071,29 @@ static void emit_index_assign(CpuCodegen& cg, const Stmt& st) {
         add_error(cg, st.line, "assignment to undeclared variable '" + st.name + "'");
         return;
     }
+    llvm::Value* idx = emit_expr(cg, st.args[0]);
+    llvm::Value* rhs = emit_expr(cg, st.expr);
+    if (!idx || !rhs) return;
+
+    if (llvm::Type* elem_ty = get_dyn_array_elem_type(cg, slot->type)) {
+        rhs = coerce_to_type(cg, rhs, elem_ty, &st.expr);
+        if (rhs->getType() != elem_ty) {
+            add_error(cg, st.line, "element type mismatch in array assignment to '" + st.name + "'");
+            return;
+        }
+        llvm::Value* arr = cg.builder.CreateLoad(slot->type, slot->ptr, st.name);
+        llvm::Value* data_ptr = cg.builder.CreateExtractValue(arr, {0}, "arr.ptr");
+        llvm::Value* ptr = cg.builder.CreateInBoundsGEP(elem_ty, data_ptr, {idx});
+        cg.builder.CreateStore(rhs, ptr);
+        return;
+    }
+
     auto* arr_ty = llvm::dyn_cast<llvm::ArrayType>(slot->type);
     if (!arr_ty) {
         add_error(cg, st.line, "cannot index-assign non-array variable '" + st.name + "'");
         return;
     }
-    llvm::Value* idx = emit_expr(cg, st.args[0]);
-    llvm::Value* rhs = emit_expr(cg, st.expr);
-    if (!idx || !rhs) return;
-
+    rhs = coerce_to_type(cg, rhs, arr_ty->getElementType(), &st.expr);
     llvm::Value* zero = llvm::ConstantInt::get(llvm::Type::getInt32Ty(cg.ctx), 0);
     llvm::Value* ptr = cg.builder.CreateInBoundsGEP(arr_ty, slot->ptr, {zero, idx});
     cg.builder.CreateStore(rhs, ptr);
@@ -1058,6 +1354,7 @@ bool codegen_cpu(const std::vector<LoadedModule>& modules,
     llvm::TargetMachine* tm = setup_native_target(cg);
     if (!tm) return false;
 
+    declare_arena_runtime(cg);
     if(!cg.no_gfx) {
         declare_runtime(cg);
     }

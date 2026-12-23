@@ -75,7 +75,16 @@ static void print_expr(const Expr& e, int indent) {
             for (const Expr& arg : e.args) print_expr(arg, indent + 1);
             break;
         case ExprKind::StaticCall:
-            std::cout << "StaticCall(" << format_type(e.type) << "::" << e.text << ")\n";
+            std::cout << "StaticCall(" << format_type(e.type) << "::" << e.text;
+            if (!e.type_args.empty()) {
+                std::cout << "<";
+                for (size_t i = 0; i < e.type_args.size(); i++) {
+                    if (i > 0) std::cout << ", ";
+                    std::cout << format_type(e.type_args[i]);
+                }
+                std::cout << ">";
+            }
+            std::cout << ")\n";
             for (const Expr& arg : e.args) print_expr(arg, indent + 1);
             break;
         case ExprKind::Cast:
@@ -84,6 +93,10 @@ static void print_expr(const Expr& e, int indent) {
             break;
         case ExprKind::Bitcast:
             std::cout << "Bitcast<" << format_type(e.type) << ">\n";
+            if (!e.args.empty()) print_expr(e.args[0], indent + 1);
+            break;
+        case ExprKind::Len:
+            std::cout << "Len\n";
             if (!e.args.empty()) print_expr(e.args[0], indent + 1);
             break;
         case ExprKind::Tuple:

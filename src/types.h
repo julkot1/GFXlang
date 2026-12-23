@@ -24,7 +24,19 @@ constexpr const char* PRINT_F32_FUNC_NAME     = "__gfxlang_print_f32";
 constexpr const char* PRINT_STR_FUNC_NAME     = "__gfxlang_print_str";
 constexpr const char* PRINT_VEC_FUNC_NAME     = "__gfxlang_print_vec";
 
+constexpr const char* ARENA_NEW_FUNC_NAME     = "__gfxlang_arena_new";
+constexpr const char* ARENA_ALLOC_FUNC_NAME   = "__gfxlang_arena_alloc";
+constexpr const char* ARENA_RESET_FUNC_NAME   = "__gfxlang_arena_reset";
+constexpr const char* ARENA_FREE_FUNC_NAME    = "__gfxlang_arena_free";
+constexpr const char* FRAME_ARENA_FUNC_NAME   = "__gfxlang_frame_arena";
+constexpr const char* FRAME_RESET_FUNC_NAME   = "__gfxlang_frame_reset";
+
 constexpr const char* METHOD_FROM             = "from";
+constexpr const char* METHOD_NEW              = "new";
+constexpr const char* METHOD_ALLOC            = "alloc";
+constexpr const char* METHOD_RESET            = "reset";
+constexpr const char* METHOD_FREE             = "free";
+constexpr const char* FRAME_ARENA_NAME        = "frame";
 
 // Built-in type names
 constexpr const char* TYPE_INT    = "int";
@@ -42,6 +54,7 @@ constexpr const char* TYPE_MAT2   = "mat2";
 constexpr const char* TYPE_MAT3   = "mat3";
 constexpr const char* TYPE_MAT4   = "mat4";
 constexpr const char* TYPE_BUFFER = "Buffer";
+constexpr const char* TYPE_ARENA  = "Arena";
 
 // Language keywords
 constexpr const char* KW_STRUCT   = "struct";
@@ -81,7 +94,8 @@ enum class TypeKind {
     Matrix2,
     Matrix3,
     Matrix4,
-    Buffer
+    Buffer,
+    Arena
 };
 
 inline TypeKind parse_type_kind(const std::string& s) {
@@ -100,5 +114,6 @@ inline TypeKind parse_type_kind(const std::string& s) {
     if (s == TYPE_MAT3)   return TypeKind::Matrix3;
     if (s == TYPE_MAT4)   return TypeKind::Matrix4;
     if (s == TYPE_BUFFER) return TypeKind::Buffer;
+    if (s == TYPE_ARENA)  return TypeKind::Arena;
     return TypeKind::Struct; // default to struct for unknown types
 }
