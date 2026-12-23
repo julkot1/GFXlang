@@ -16,4 +16,11 @@ void __gfxlang_print_f32(float v);
 void __gfxlang_print_str(const char* s);
 void __gfxlang_print_vec(const float* v, int n);
 
+void* __gfxlang_arena_new(size_t initial_cap);
+void* __gfxlang_arena_alloc(void* arena, size_t size, size_t align);
+void  __gfxlang_arena_reset(void* arena);
+void  __gfxlang_arena_free(void* arena);
+void* __gfxlang_frame_arena(void);
+void  __gfxlang_frame_reset(void);
+
 #endif

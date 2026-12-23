@@ -63,11 +63,7 @@ fn init() {
 
     let d : Array<int> = [1, 2, 3, 4, 5];
     let x : int = len(d);
-    io::print_str("array len: ");
-    io::print_int(x);
-    io::putchar(10);
-    io::print_str("------");
-    io::putchar(10);
+
     for(let i : int = 0; i < x; i = i +1)
     {
         d[i] = d[i] * 2;

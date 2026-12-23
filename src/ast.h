@@ -59,6 +59,7 @@ struct Expr {
     BinOp op = BinOp::Add;                // operator for Binary
     std::string text;                     // literal text, ident, field name, callee, or struct name
     Type type;                            // receiver type for StaticCall (e.g. Buffer<Vertex>)
+    std::vector<Type> type_args;          // method type args for StaticCall (e.g. arena::alloc<Vertex>(n))
     std::vector<std::string> field_names; // field names for StructLit
     std::vector<Expr> args;               // child exprs (operand, lhs/rhs, base, call args, tuple/array elems, struct values)
     int line = 0;

@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "gfx_runtime.h"
 #include "opengl.h"
 
 #include <X11/Xlib.h>
@@ -56,6 +57,7 @@ int main(void) {
         last = now;
 
         __gfxlang_loop(dt);
+        __gfxlang_frame_reset();
         glXSwapBuffers(g_dpy, g_win);
     }
 }
