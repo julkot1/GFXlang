@@ -143,6 +143,11 @@ static void print_stmt(const Stmt& s, int indent) {
             if (!s.args.empty()) print_expr(s.args[0], indent + 1);
             if (s.has_expr) print_expr(s.expr, indent + 1);
             break;
+        case StmtKind::LValueAssign:
+            std::cout << "LValueAssign\n";
+            if (!s.args.empty()) print_expr(s.args[0], indent + 1);
+            if (s.has_expr) print_expr(s.expr, indent + 1);
+            break;
         case StmtKind::Draw:
             std::cout << "Draw " << s.name << "\n";
             for (const Expr& arg : s.args) print_expr(arg, indent + 1);

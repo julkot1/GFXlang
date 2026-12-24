@@ -71,6 +71,7 @@ enum class StmtKind {
     Let,
     Assign,
     IndexAssign,
+    LValueAssign,
     Draw,
     Expr,
     If,
