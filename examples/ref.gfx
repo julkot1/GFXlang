@@ -1,0 +1,147 @@
+@import std::io;
+
+struct Vertex {
+    pos: vec3,
+    col: vec3,
+}
+
+struct Player {
+    hp: int,
+    pos: vec3,
+}
+
+struct IntList {
+    data: Array<int>,
+    count: int,
+    arena: Arena,
+}
+
+pipeline TrianglePipeline {
+    input v: Vertex;
+
+    fn vertex -> (vec4, vec3) {
+        return (vec4(v.pos, 1.0), v.col);
+    }
+
+    fn fragment(col: vec3) -> vec4 {
+        return vec4(col, 1.0);
+    }
+}
+
+let mesh: Buffer<Vertex>;
+
+// 1. Primitive write-through reference
+fn set_p(x: Ref<int>) {
+    x = 102;
+}
+
+// 2. Classic in-place swap using two Ref<int> parameters
+fn swap_ints(a: Ref<int>, b: Ref<int>) {
+    let tmp: int = a;
+    a = b;
+    b = tmp;
+}
+
+// 3. Struct & vector-component mutation in place (zero struct copy)
+fn apply_hit(p: Ref<Player>, dmg: int, knockback_x: float) {
+    p.hp = p.hp - dmg;
+    p.pos.x = p.pos.x + knockback_x;
+}
+
+// 4. Forwarding a Ref<Player> to another Ref<Player> helper
+fn heavy_hit(p: Ref<Player>) {
+    apply_hit(p, 40, 2.0);
+}
+
+// 5. Growable IntList mutated in place via Ref<IntList>
+fn list_push(l: Ref<IntList>, val: int) {
+    if (l.count >= len(l.data)) {
+        let a: Arena = l.arena;
+        let grown: Array<int> = a::alloc<int>(len(l.data) * 2);
+        for (let i: int = 0; i < l.count; i = i + 1) {
+            grown[i] = l.data[i];
+        }
+        l.data = grown;
+    }
+    l.data[l.count] = val;
+    l.count = l.count + 1;
+}
+
+// 6. Mutating a vertex inside an Array<Vertex> via Ref<Vertex>
+fn tint_vertex(v: Ref<Vertex>, col: vec3) {
+    v.col = col;
+}
+
+fn init() {
+    window(1280, 720, "GFXlang Ref<T> Example");
+
+    // --- A. Primitive Ref<int>: write-through & swap ---
+    let p: int = 4;
+    set_p(p);
+    io::print_int(p); // 102
+    io::putchar(10);
+
+    let x: int = 10;
+    let y: int = 99;
+    swap_ints(x, y);
+    io::print_int(x); // 99
+    io::putchar(32);
+    io::print_int(y); // 10
+    io::putchar(10);
+
+    // --- B. Single-object Arena allocation: alloc_one<T>() -> Ref<T> ---
+    let scene_arena: Arena = Arena::new();
+    let hero: Ref<Player> = scene_arena::alloc_one<Player>();
+    hero.hp = 100;
+    hero.pos = vec3(1.0, 0.0, 0.0);
+    heavy_hit(hero);
+    io::print_int(hero.hp);                // 60
+    io::putchar(32);
+    io::print_int(cast<int>(hero.pos.x));  // 3
+    io::putchar(10);
+
+    // --- C. In-place dynamic container mutation: Ref<IntList> ---
+    let scores = IntList {
+        data: scene_arena::alloc<int>(2),
+        count: 0,
+        arena: scene_arena,
+    };
+    list_push(scores, 100);
+    list_push(scores, 200);
+    list_push(scores, 300); // triggers arena growth in place
+    io::print_int(scores.count);   // 3
+    io::putchar(32);
+    io::print_int(scores.data[2]); // 300
+    io::putchar(10);
+
+    // --- D. Pool<T> element references: pool::ref(h) & borrowing pool[h] ---
+    let enemies = Pool<Player>::new(8);
+    let boss = enemies::add(Player { hp: 250, pos: vec3(5.0, 0.0, 0.0) });
+
+    let boss_ref: Ref<Player> = enemies::ref(boss);
+    apply_hit(boss_ref, 50, 1.0);
+    heavy_hit(enemies[boss]);       // borrow pooled element directly
+    io::print_int(enemies[boss].hp); // 160
+    io::putchar(10);
+
+    // --- E. Mutating an Array<Vertex> element by Ref<Vertex> before GPU upload ---
+    let verts: Array<Vertex, 3> = [
+        Vertex { pos: vec3(-0.5, -0.5, 0.5), col: vec3(1.0, 0.0, 0.0) },
+        Vertex { pos: vec3( 0.5, -0.5, 0.5), col: vec3(0.0, 1.0, 0.0) },
+        Vertex { pos: vec3( 0.0,  0.5, 0.5), col: vec3(0.0, 0.0, 1.0) },
+    ];
+    tint_vertex(verts[2], vec3(1.0, 0.85, 0.2));
+    mesh = Buffer<Vertex>::from(verts);
+
+    enemies::free();
+    scene_arena::free();
+}
+
+fn loop(dt: float) {
+    // Per-frame single-object scratch allocation from built-in `frame` arena
+    let frame_time: Ref<float> = frame::alloc_one<float>();
+    frame_time = dt;
+
+    clear(vec4(0.08, 0.09, 0.11, 1.0));
+    draw TrianglePipeline(mesh);
+}
