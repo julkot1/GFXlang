@@ -16,7 +16,7 @@ GFXlang is designed for real-time graphics applications with three memory-manage
 | `Array<T>` | Implemented | View (`{ ptr, len }`) | Runtime-sized arrays, function parameters, arena allocations |
 | `Arena` / `frame` | Implemented | Heap (chained blocks) | Bulk, scene, and per-frame scratch allocations |
 | `MANUAL \| SCOPE \| FUNC \| CHAIN` | Planned | Defer / lifetime modes | Automatic cleanup policies for `Arena` and `Pool<T>` |
-| `Pool<T>` + `Handle<T>` | Planned | Heap (generational slot map) | Individual long-lived objects, entities, graphs |
+| `Pool<T>` + `Handle<T>` | Implemented | Heap (generational slot map) | Individual long-lived objects, entities, graphs |
 | `Ref<T>` | Planned | Non-null pointer (`T*`) | Pass-by-reference mutation, single-object arena allocation |
 | `Ptr<T>` | Planned | Nullable raw pointer (`T*`) | Low-level `extern fn` C FFI interop |
 
@@ -192,15 +192,15 @@ To support `FUNC` (including allocations inside loops) and `CHAIN` (including ac
 
 ---
 
-## 4. Pools & Generational Handles (`Pool<T>` + `Handle<T>`) *(Planned)*
+## 4. Pools & Generational Handles (`Pool<T>` + `Handle<T>`) *(Implemented)*
 
 Arenas excel at bulk lifetimes; **`Pool<T>`** handles individual objects of type `T` that are created and destroyed in arbitrary order (entities, lights, meshes, scene-graph nodes).
 
 ### Design
 
-- Internally a type-erased contiguous slot map (`runtime/gfx_pool.c`):
-  - `data[]`: contiguous array of `T` (cache-friendly iteration)
-  - `gen[]`: `uint32_t` generation counter per slot
+- Internally a type-erased contiguous slot map ([gfx_pool.c](file:///home/julian/Desktop/GFXlang/runtime/gfx_pool.c)):
+  - `data[]`: contiguous array of `T` (cache-friendly storage)
+  - `gen[]`: `uint32_t` generation counter per slot (starts at `1`; `0` is reserved for `null` / uninitialized handles)
   - `alive[]`: liveness flags
   - `free_list[]`: recycled slot indices
 - Inserting returns a **`Handle<T>`** (`{ index: i32, gen: i32 }`) rather than a raw pointer:
@@ -209,7 +209,24 @@ Arenas excel at bulk lifetimes; **`Pool<T>`** handles individual objects of type
   - **Graphs & cycles:** Structs can hold `Handle<Node>` freely without reference cycles or a borrow checker.
   - **Matches GPU handles:** Mirrors `Buffer<T>`'s handle model.
 
-### Planned API
+### API
+
+| Call / Op | Description |
+| :--- | :--- |
+| `Pool<T>::new()` / `Pool<T>::new(cap)` | Create a pool with default (`64`) or custom initial slot capacity (`MANUAL` policy also accepted) |
+| `p::add(val)` | Insert `val` into an available slot; returns `Handle<T>` |
+| `p[h]` / `p::get(h)` | Read element `T` by handle (aborts on stale or `null` handle) |
+| `p[h] = val` / `p::set(h, val)` | Overwrite element `T` in place by handle (aborts on stale or `null` handle) |
+| `p::remove(h)` | Remove element if `h` is alive (increments slot generation; returns `bool`) |
+| `p::valid(h)` | Return `true` if `h` refers to a currently alive element with matching generation |
+| `len(p)` | Return current count of alive elements in `p` |
+| `p::reset()` | Clear all live elements, bump their generations to invalidate old handles, and keep capacity |
+| `p::free()` | Free backing memory back to the OS and null out the pool variable |
+| `h1 == h2`, `h == null` | Compare handles (or check against `null`), plus read-only `h.index` and `h.gen` fields |
+
+### Example
+
+See [examples/pool.gfx](file:///home/julian/Desktop/GFXlang/examples/pool.gfx).
 
 ```gfx
 struct Enemy {
@@ -221,14 +238,14 @@ struct Enemy {
 let enemies: Pool<Enemy>;
 
 fn init() {
-    enemies = Pool<Enemy>::new(MANUAL); // supports MANUAL | SCOPE | FUNC | CHAIN
+    enemies = Pool<Enemy>::new(MANUAL);
 
     let boss = enemies::add(Enemy { pos: vec3(0.0, 0.0, 0.0), hp: 100.0, target: null });
     let grunt = enemies::add(Enemy { pos: vec3(2.0, 0.0, 0.0), hp: 20.0, target: boss });
 
     enemies::remove(boss);
 
-    if (enemies::valid(grunt.target)) {
+    if (enemies::valid(enemies[grunt].target)) {
         // skipped safely — boss was removed
     }
 
@@ -256,7 +273,6 @@ fn init() {
 
 ## 6. Implementation Roadmap
 
-1. **Done:** `Arena`, built-in `frame` arena, unified `Array<T>` / `Array<T, N>` with coercion, `Buffer<T>::from(Array<T>)`.
-2. **Next — Defer / Lifetime Modes:** Add `runtime/gfx_defer.c` + `MANUAL | SCOPE | FUNC | CHAIN` support to `Arena::new(...)`.
-3. **`Pool<T>` + `Handle<T>`:** Add `runtime/gfx_pool.c` and compiler lowering, reusing the same `MANUAL | SCOPE | FUNC | CHAIN` modes.
-4. **Field Assignment + `Ref<T>` + `Ptr<T>`:** Add `a.b = x` and `a.arr[i] = x` statements in `parser.cpp`/`codegen_cpu.cpp`, then `Ref<T>` and `Ptr<T>`.
+1. **Done:** `Arena`, built-in `frame` arena, unified `Array<T>` / `Array<T, N>` with coercion, `Buffer<T>::from(Array<T>)`, and `Pool<T>` + `Handle<T>` (`runtime/gfx_pool.c`).
+2. **Next — Defer / Lifetime Modes:** Add `runtime/gfx_defer.c` + `MANUAL | SCOPE | FUNC | CHAIN` support to `Arena::new(...)` and `Pool<T>::new(...)`.
+3. **Field Assignment + `Ref<T>` + `Ptr<T>`:** Add `a.b = x` and `a.arr[i] = x` statements in `parser.cpp`/`codegen_cpu.cpp`, then `Ref<T>` and `Ptr<T>`.

@@ -37,6 +37,7 @@ enum class ExprKind {
     IntLit,
     FloatLit,
     StringLit,
+    NullLit,
     Ident,
     UnaryPlus,
     UnaryMinus,

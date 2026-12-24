@@ -287,8 +287,9 @@ static bool is_generic_static_call(const Parser& p) {
             if (depth == 0) {
                 return (i + 1 < p.tokens.size()) && p.tokens[i + 1].kind == TokenKind::ColonColon;
             }
-        } else if (k != TokenKind::Ident && k != TokenKind::Comma &&
-                   k != TokenKind::LParen && k != TokenKind::RParen) {
+        } else if (k != TokenKind::Ident && k != TokenKind::IntLit &&
+                   k != TokenKind::Comma && k != TokenKind::LParen &&
+                   k != TokenKind::RParen) {
             return false;
         }
         i++;
@@ -378,6 +379,7 @@ static Expr parse_primary(Parser& p) {
         case TokenKind::IntLit:    return parse_literal(p, ExprKind::IntLit);
         case TokenKind::FloatLit:  return parse_literal(p, ExprKind::FloatLit);
         case TokenKind::StringLit: return parse_literal(p, ExprKind::StringLit);
+        case TokenKind::KwNull:    return parse_literal(p, ExprKind::NullLit);
         case TokenKind::Ident:     return parse_ident_expr(p);
         case TokenKind::KwCast:    return parse_cast(p, ExprKind::Cast);
         case TokenKind::KwBitcast: return parse_cast(p, ExprKind::Bitcast);

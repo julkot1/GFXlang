@@ -2,6 +2,7 @@
 #define GFX_RUNTIME_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 void __gfxlang_init(void);
 void __gfxlang_loop(float dt);
@@ -22,5 +23,14 @@ void  __gfxlang_arena_reset(void* arena);
 void  __gfxlang_arena_free(void* arena);
 void* __gfxlang_frame_arena(void);
 void  __gfxlang_frame_reset(void);
+
+void*    __gfxlang_pool_new(size_t elem_size, size_t elem_align, int initial_cap);
+uint64_t __gfxlang_pool_add(void* pool, const void* elem_ptr);
+int      __gfxlang_pool_remove(void* pool, int index, int gen);
+int      __gfxlang_pool_valid(void* pool, int index, int gen);
+void*    __gfxlang_pool_get(void* pool, int index, int gen);
+int      __gfxlang_pool_count(void* pool);
+void     __gfxlang_pool_reset(void* pool);
+void     __gfxlang_pool_free(void* pool);
 
 #endif

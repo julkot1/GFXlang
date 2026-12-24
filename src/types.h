@@ -31,11 +31,25 @@ constexpr const char* ARENA_FREE_FUNC_NAME    = "__gfxlang_arena_free";
 constexpr const char* FRAME_ARENA_FUNC_NAME   = "__gfxlang_frame_arena";
 constexpr const char* FRAME_RESET_FUNC_NAME   = "__gfxlang_frame_reset";
 
+constexpr const char* POOL_NEW_FUNC_NAME      = "__gfxlang_pool_new";
+constexpr const char* POOL_ADD_FUNC_NAME      = "__gfxlang_pool_add";
+constexpr const char* POOL_REMOVE_FUNC_NAME   = "__gfxlang_pool_remove";
+constexpr const char* POOL_VALID_FUNC_NAME    = "__gfxlang_pool_valid";
+constexpr const char* POOL_GET_FUNC_NAME      = "__gfxlang_pool_get";
+constexpr const char* POOL_COUNT_FUNC_NAME    = "__gfxlang_pool_count";
+constexpr const char* POOL_RESET_FUNC_NAME    = "__gfxlang_pool_reset";
+constexpr const char* POOL_FREE_FUNC_NAME     = "__gfxlang_pool_free";
+
 constexpr const char* METHOD_FROM             = "from";
 constexpr const char* METHOD_NEW              = "new";
 constexpr const char* METHOD_ALLOC            = "alloc";
 constexpr const char* METHOD_RESET            = "reset";
 constexpr const char* METHOD_FREE             = "free";
+constexpr const char* METHOD_ADD              = "add";
+constexpr const char* METHOD_REMOVE           = "remove";
+constexpr const char* METHOD_VALID            = "valid";
+constexpr const char* METHOD_GET              = "get";
+constexpr const char* METHOD_SET              = "set";
 constexpr const char* FRAME_ARENA_NAME        = "frame";
 
 // Built-in type names
@@ -55,6 +69,10 @@ constexpr const char* TYPE_MAT3   = "mat3";
 constexpr const char* TYPE_MAT4   = "mat4";
 constexpr const char* TYPE_BUFFER = "Buffer";
 constexpr const char* TYPE_ARENA  = "Arena";
+constexpr const char* TYPE_POOL   = "Pool";
+constexpr const char* TYPE_HANDLE = "Handle";
+constexpr const char* TYPE_REF    = "Ref";
+constexpr const char* TYPE_PTR    = "Ptr";
 
 // Language keywords
 constexpr const char* KW_STRUCT   = "struct";
@@ -74,6 +92,8 @@ constexpr const char* KW_IMPORT   = "@import";
 constexpr const char* KW_CAST     = "cast";
 constexpr const char* KW_BITCAST  = "bitcast";
 constexpr const char* KW_LEN      = "len";
+constexpr const char* KW_NULL     = "null";
+
 
 // Pipeline stage names
 constexpr const char* STAGE_VERTEX   = "vertex";
@@ -95,7 +115,11 @@ enum class TypeKind {
     Matrix3,
     Matrix4,
     Buffer,
-    Arena
+    Arena,
+    Pool,
+    Handle,
+    Ref,
+    Ptr,
 };
 
 inline TypeKind parse_type_kind(const std::string& s) {
@@ -115,5 +139,11 @@ inline TypeKind parse_type_kind(const std::string& s) {
     if (s == TYPE_MAT4)   return TypeKind::Matrix4;
     if (s == TYPE_BUFFER) return TypeKind::Buffer;
     if (s == TYPE_ARENA)  return TypeKind::Arena;
+    if (s == TYPE_POOL)   return TypeKind::Pool;
+    if (s == TYPE_HANDLE) return TypeKind::Handle;
+    if (s == TYPE_REF)    return TypeKind::Ref;
+    if (s == TYPE_PTR)    return TypeKind::Ptr;
+
+
     return TypeKind::Struct; // default to struct for unknown types
 }
