@@ -24,7 +24,11 @@ add_executable(gfxc
     src/ast.cpp
     src/parser.cpp
     src/loader.cpp
-    src/codegen_cpu.cpp
+    src/codegen_cpu/cpu_types.cpp
+    src/codegen_cpu/cpu_builtins.cpp
+    src/codegen_cpu/cpu_expr.cpp
+    src/codegen_cpu/cpu_stmt.cpp
+    src/codegen_cpu/cpu_module.cpp
     src/types.h
 )
 

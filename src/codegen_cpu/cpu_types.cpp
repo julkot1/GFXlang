@@ -1,0 +1,316 @@
+#include "cpu_context.h"
+
+llvm::StructType* TaggedTypeCache::get_or_create(llvm::LLVMContext& ctx,
+                                                 llvm::Type* elem_ty,
+                                                 llvm::ArrayRef<llvm::Type*> body,
+                                                 const char* name) {
+    auto it = by_elem.find(elem_ty);
+    if (it != by_elem.end()) return it->second;
+
+    llvm::StructType* st = llvm::StructType::create(ctx, body, name);
+    by_elem[elem_ty] = st;
+    elem_of[st] = elem_ty;
+    return st;
+}
+
+llvm::Type* TaggedTypeCache::elem(llvm::Type* ty) const {
+    auto* st = llvm::dyn_cast<llvm::StructType>(ty);
+    if (!st) return nullptr;
+    auto it = elem_of.find(st);
+    return (it != elem_of.end()) ? it->second : nullptr;
+}
+
+void add_error(CpuCodegen& cg, int line, const std::string& msg) {
+    cg.errors->push_back("line " + std::to_string(line) + ": " + msg);
+}
+
+const VarSlot* lookup_var(const CpuCodegen& cg, const std::string& name) {
+    auto it = cg.locals.find(name);
+    if (it != cg.locals.end()) return &it->second;
+    if (cg.current_mod) {
+        auto mit = cg.mod_globals.find(cg.current_mod->id);
+        if (mit != cg.mod_globals.end()) {
+            auto git = mit->second.find(name);
+            if (git != mit->second.end()) return &git->second;
+        }
+    }
+    return nullptr;
+}
+
+int find_field_index(const StructDecl& decl, const std::string& name) {
+    for (size_t i = 0; i < decl.fields.size(); i++) {
+        if (decl.fields[i].name == name) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+int swizzle_index(char c) {
+    switch (c) {
+        case 'x': case 'r': return 0;
+        case 'y': case 'g': return 1;
+        case 'z': case 'b': return 2;
+        case 'w': case 'a': return 3;
+        default:            return -1;
+    }
+}
+
+llvm::AllocaInst* create_entry_alloca(CpuCodegen& cg, llvm::Type* ty, const std::string& name) {
+    llvm::Function* fn = cg.builder.GetInsertBlock()->getParent();
+    llvm::IRBuilder<> tmp_builder(&fn->getEntryBlock(), fn->getEntryBlock().begin());
+    return tmp_builder.CreateAlloca(ty, nullptr, name);
+}
+
+llvm::StructType* get_arena_type(CpuCodegen& cg) {
+    if (!cg.arena_ty) {
+        llvm::Type* ptr_ty = llvm::PointerType::getUnqual(cg.ctx);
+        cg.arena_ty = llvm::StructType::create(cg.ctx, {ptr_ty}, "gfx.Arena");
+    }
+    return cg.arena_ty;
+}
+
+llvm::StructType* get_null_type(CpuCodegen& cg) {
+    if (!cg.null_ty) {
+        cg.null_ty = llvm::StructType::create(cg.ctx, {}, "gfx.Null");
+    }
+    return cg.null_ty;
+}
+
+llvm::StructType* get_dyn_array_type(CpuCodegen& cg, llvm::Type* elem_ty) {
+    llvm::Type* ptr_ty = llvm::PointerType::getUnqual(cg.ctx);
+    llvm::Type* i32_ty = llvm::Type::getInt32Ty(cg.ctx);
+    return cg.dyn_arrays.get_or_create(cg.ctx, elem_ty, {ptr_ty, i32_ty}, "gfx.Array");
+}
+
+llvm::Type* get_dyn_array_elem_type(const CpuCodegen& cg, llvm::Type* ty) {
+    return cg.dyn_arrays.elem(ty);
+}
+
+llvm::StructType* get_pool_type_for(CpuCodegen& cg, llvm::Type* elem_ty) {
+    llvm::Type* ptr_ty = llvm::PointerType::getUnqual(cg.ctx);
+    return cg.pools.get_or_create(cg.ctx, elem_ty, {ptr_ty}, "gfx.Pool");
+}
+
+llvm::Type* get_pool_elem_type(const CpuCodegen& cg, llvm::Type* ty) {
+    return cg.pools.elem(ty);
+}
+
+llvm::StructType* get_handle_type_for(CpuCodegen& cg, llvm::Type* elem_ty) {
+    llvm::Type* i32_ty = llvm::Type::getInt32Ty(cg.ctx);
+    return cg.handles.get_or_create(cg.ctx, elem_ty, {i32_ty, i32_ty}, "gfx.Handle");
+}
+
+llvm::Type* get_handle_elem_type(const CpuCodegen& cg, llvm::Type* ty) {
+    return cg.handles.elem(ty);
+}
+
+llvm::StructType* get_ref_type_for(CpuCodegen& cg, llvm::Type* elem_ty) {
+    llvm::Type* ptr_ty = llvm::PointerType::getUnqual(cg.ctx);
+    return cg.refs.get_or_create(cg.ctx, elem_ty, {ptr_ty}, "gfx.Ref");
+}
+
+llvm::Type* get_ref_elem_type(const CpuCodegen& cg, llvm::Type* ty) {
+    return cg.refs.elem(ty);
+}
+
+llvm::Value* pack_arena(CpuCodegen& cg, llvm::Value* raw_ptr) {
+    llvm::Value* agg = llvm::PoisonValue::get(get_arena_type(cg));
+    return cg.builder.CreateInsertValue(agg, raw_ptr, {0}, "arena");
+}
+
+llvm::Value* unpack_arena(CpuCodegen& cg, llvm::Value* arena_val) {
+    return cg.builder.CreateExtractValue(arena_val, {0}, "arena.ptr");
+}
+
+llvm::Value* pack_pool(CpuCodegen& cg, llvm::StructType* pool_ty, llvm::Value* raw_ptr) {
+    llvm::Value* agg = llvm::PoisonValue::get(pool_ty);
+    return cg.builder.CreateInsertValue(agg, raw_ptr, {0}, "pool");
+}
+
+llvm::Value* unpack_pool(CpuCodegen& cg, llvm::Value* pool_val) {
+    return cg.builder.CreateExtractValue(pool_val, {0}, "pool.ptr");
+}
+
+llvm::Value* pack_handle(CpuCodegen& cg, llvm::StructType* handle_ty,
+                         llvm::Value* idx_val, llvm::Value* gen_val) {
+    llvm::Value* agg = llvm::PoisonValue::get(handle_ty);
+    agg = cg.builder.CreateInsertValue(agg, idx_val, {0});
+    return cg.builder.CreateInsertValue(agg, gen_val, {1}, "handle");
+}
+
+llvm::Value* unpack_handle_index(CpuCodegen& cg, llvm::Value* handle_val) {
+    return cg.builder.CreateExtractValue(handle_val, {0}, "handle.idx");
+}
+
+llvm::Value* unpack_handle_gen(CpuCodegen& cg, llvm::Value* handle_val) {
+    return cg.builder.CreateExtractValue(handle_val, {1}, "handle.gen");
+}
+
+llvm::Value* pack_ref(CpuCodegen& cg, llvm::StructType* ref_ty, llvm::Value* raw_ptr) {
+    llvm::Value* agg = llvm::PoisonValue::get(ref_ty);
+    return cg.builder.CreateInsertValue(agg, raw_ptr, {0}, "ref");
+}
+
+llvm::Value* unpack_ref(CpuCodegen& cg, llvm::Value* ref_val) {
+    return cg.builder.CreateExtractValue(ref_val, {0}, "ref.ptr");
+}
+
+llvm::Value* deref_if_ref(CpuCodegen& cg, llvm::Value* val) {
+    if (!val) return nullptr;
+    if (llvm::Type* elem_ty = get_ref_elem_type(cg, val->getType())) {
+        return cg.builder.CreateLoad(elem_ty, unpack_ref(cg, val), "ref.load");
+    }
+    return val;
+}
+
+llvm::Value* coerce_to_type(CpuCodegen& cg, llvm::Value* val, llvm::Type* dst_ty,
+                            const Expr* src_expr) {
+    if (!val || !dst_ty) return nullptr;
+    if (val->getType() == dst_ty) return val;
+
+    if (val->getType() == get_null_type(cg)) {
+        if (get_handle_elem_type(cg, dst_ty) || dst_ty->isPointerTy()) {
+            return llvm::Constant::getNullValue(dst_ty);
+        }
+        return val;
+    }
+
+    if (llvm::Type* ref_elem = get_ref_elem_type(cg, val->getType())) {
+        if (ref_elem == dst_ty) {
+            return cg.builder.CreateLoad(ref_elem, unpack_ref(cg, val), "ref.load");
+        }
+        llvm::Type* dst_elem = get_dyn_array_elem_type(cg, dst_ty);
+        auto* ref_arr = llvm::dyn_cast<llvm::ArrayType>(ref_elem);
+        if (dst_elem && ref_arr && ref_arr->getElementType() == dst_elem) {
+            llvm::Value* data_ptr = unpack_ref(cg, val);
+            llvm::Type* i32_ty = llvm::Type::getInt32Ty(cg.ctx);
+            llvm::Value* len_val = llvm::ConstantInt::get(i32_ty, ref_arr->getNumElements());
+            llvm::Value* agg = llvm::PoisonValue::get(dst_ty);
+            agg = cg.builder.CreateInsertValue(agg, data_ptr, {0});
+            agg = cg.builder.CreateInsertValue(agg, len_val, {1}, "arr.view");
+            return agg;
+        }
+    }
+
+    llvm::Type* dst_elem = get_dyn_array_elem_type(cg, dst_ty);
+    auto* src_arr = llvm::dyn_cast<llvm::ArrayType>(val->getType());
+    if (dst_elem && src_arr && src_arr->getElementType() == dst_elem) {
+        llvm::Value* data_ptr = nullptr;
+        if (src_expr && src_expr->kind == ExprKind::Ident) {
+            if (const VarSlot* slot = lookup_var(cg, src_expr->text)) {
+                if (slot->type == src_arr) {
+                    data_ptr = slot->ptr;
+                }
+            }
+        }
+        if (!data_ptr) {
+            data_ptr = create_entry_alloca(cg, src_arr, "arr.view");
+            cg.builder.CreateStore(val, data_ptr);
+        }
+        llvm::Type* i32_ty = llvm::Type::getInt32Ty(cg.ctx);
+        llvm::Value* len_val = llvm::ConstantInt::get(i32_ty, src_arr->getNumElements());
+        llvm::Value* agg = llvm::PoisonValue::get(dst_ty);
+        agg = cg.builder.CreateInsertValue(agg, data_ptr, {0});
+        agg = cg.builder.CreateInsertValue(agg, len_val, {1}, "arr.view");
+        return agg;
+    }
+
+    return val;
+}
+
+static llvm::Type* lower_tuple_type(CpuCodegen& cg, const Type& t, int line) {
+    std::vector<llvm::Type*> elems;
+    for (const Type& elem : t.params) {
+        llvm::Type* lt = lower_type(cg, elem, line);
+        if (!lt) return nullptr;
+        elems.push_back(lt);
+    }
+    return llvm::StructType::get(cg.ctx, elems);
+}
+
+static llvm::Type* lower_struct_type(CpuCodegen& cg, const Type& t, int line) {
+    if (t.name.empty()) return llvm::Type::getVoidTy(cg.ctx);
+    auto it = cg.structs.find(t.name);
+    if (it != cg.structs.end()) return it->second;
+    add_error(cg, line, "unknown type '" + t.name + "'");
+    return nullptr;
+}
+
+static llvm::Type* lower_array_type(CpuCodegen& cg, const Type& t, int line) {
+    if (t.params.size() != 1) {
+        add_error(cg, line, "Array expects an element type: Array<type> or Array<type, size>");
+        return nullptr;
+    }
+    llvm::Type* elem_ty = lower_type(cg, t.params[0], line);
+    if (!elem_ty) return nullptr;
+    if (t.array_size < 0) {
+        return get_dyn_array_type(cg, elem_ty);
+    }
+    return llvm::ArrayType::get(elem_ty, static_cast<uint64_t>(t.array_size));
+}
+
+llvm::Type* get_pool_type(CpuCodegen& cg, const Type& t, int line) {
+    if (t.params.size() != 1) {
+        add_error(cg, line, "Pool expects a single type argument: Pool<T>");
+        return nullptr;
+    }
+    llvm::Type* elem_ty = lower_type(cg, t.params[0], line);
+    if (!elem_ty) return nullptr;
+    return get_pool_type_for(cg, elem_ty);
+}
+
+static llvm::Type* get_handle_type(CpuCodegen& cg, const Type& t, int line) {
+    if (t.params.size() != 1) {
+        add_error(cg, line, "Handle expects a single type argument: Handle<T>");
+        return nullptr;
+    }
+    llvm::Type* elem_ty = lower_type(cg, t.params[0], line);
+    if (!elem_ty) return nullptr;
+    return get_handle_type_for(cg, elem_ty);
+}
+
+static llvm::Type* get_ref_type(CpuCodegen& cg, const Type& t, int line) {
+    if (t.params.size() != 1) {
+        add_error(cg, line, "Ref expects a single type argument: Ref<T>");
+        return nullptr;
+    }
+    if (t.params[0].kind == TypeKind::Void) {
+        add_error(cg, line, "cannot create Ref<void>");
+        return nullptr;
+    }
+    if (t.params[0].kind == TypeKind::Ref) {
+        add_error(cg, line, "nested Ref<Ref<T>> is not allowed");
+        return nullptr;
+    }
+    llvm::Type* elem_ty = lower_type(cg, t.params[0], line);
+    if (!elem_ty) return nullptr;
+    return get_ref_type_for(cg, elem_ty);
+}
+
+llvm::Type* lower_type(CpuCodegen& cg, const Type& t, int line) {
+    llvm::Type* f32 = llvm::Type::getFloatTy(cg.ctx);
+    switch (t.kind) {
+        case TypeKind::Int:     return llvm::Type::getInt32Ty(cg.ctx);
+        case TypeKind::Float:   return f32;
+        case TypeKind::Bool:    return llvm::Type::getInt1Ty(cg.ctx);
+        case TypeKind::String:  return llvm::PointerType::getUnqual(cg.ctx);
+        case TypeKind::Void:    return llvm::Type::getVoidTy(cg.ctx);
+        case TypeKind::Vector2: return llvm::ArrayType::get(f32, 2);
+        case TypeKind::Vector3: return llvm::ArrayType::get(f32, 3);
+        case TypeKind::Vector4: return llvm::ArrayType::get(f32, 4);
+        case TypeKind::Matrix2: return llvm::ArrayType::get(llvm::ArrayType::get(f32, 2), 2);
+        case TypeKind::Matrix3: return llvm::ArrayType::get(llvm::ArrayType::get(f32, 3), 3);
+        case TypeKind::Matrix4: return llvm::ArrayType::get(llvm::ArrayType::get(f32, 4), 4);
+        case TypeKind::Buffer:  return llvm::Type::getInt32Ty(cg.ctx);
+        case TypeKind::Arena:   return get_arena_type(cg);
+        case TypeKind::Pool:    return get_pool_type(cg, t, line);
+        case TypeKind::Handle:  return get_handle_type(cg, t, line);
+        case TypeKind::Tuple:   return lower_tuple_type(cg, t, line);
+        case TypeKind::Struct:  return lower_struct_type(cg, t, line);
+        case TypeKind::Array:   return lower_array_type(cg, t, line);
+        case TypeKind::Ref:     return get_ref_type(cg, t, line);
+        case TypeKind::Ptr:
+            add_error(cg, line, "type '" + t.name + "<T>' is not implemented yet");
+            return nullptr;
+    }
+    return nullptr;
+}

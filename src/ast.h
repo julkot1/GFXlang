@@ -70,7 +70,6 @@ enum class StmtKind {
     Return,
     Let,
     Assign,
-    IndexAssign,
     LValueAssign,
     Draw,
     Expr,

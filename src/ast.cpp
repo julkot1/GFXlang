@@ -138,11 +138,6 @@ static void print_stmt(const Stmt& s, int indent) {
             std::cout << "Assign " << s.name << "\n";
             if (s.has_expr) print_expr(s.expr, indent + 1);
             break;
-        case StmtKind::IndexAssign:
-            std::cout << "IndexAssign " << s.name << "\n";
-            if (!s.args.empty()) print_expr(s.args[0], indent + 1);
-            if (s.has_expr) print_expr(s.expr, indent + 1);
-            break;
         case StmtKind::LValueAssign:
             std::cout << "LValueAssign\n";
             if (!s.args.empty()) print_expr(s.args[0], indent + 1);

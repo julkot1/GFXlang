@@ -1,0 +1,628 @@
+#include "cpu_context.h"
+
+bool can_attempt_lvalue(const Expr& e) {
+    return e.kind == ExprKind::Ident ||
+           e.kind == ExprKind::FieldAccess ||
+           e.kind == ExprKind::Index;
+}
+
+LValue unwrap_ref_lvalue(CpuCodegen& cg, LValue lv) {
+    while (lv.ptr && lv.type) {
+        llvm::Type* ref_elem = get_ref_elem_type(cg, lv.type);
+        if (!ref_elem) break;
+        llvm::Value* ref_val = cg.builder.CreateLoad(lv.type, lv.ptr, "ref.unwrap");
+        lv.ptr = unpack_ref(cg, ref_val);
+        lv.type = ref_elem;
+        lv.from_local_stack = false;
+    }
+    return lv;
+}
+
+LValue emit_lvalue(CpuCodegen& cg, const Expr& e, bool report_errors) {
+    auto fail = [&](int line, const std::string& msg) -> LValue {
+        if (report_errors) add_error(cg, line, msg);
+        return {};
+    };
+
+    if (e.kind == ExprKind::Ident) {
+        const VarSlot* slot = lookup_var(cg, e.text);
+        if (!slot) {
+            return fail(e.line, "undeclared variable '" + e.text + "'");
+        }
+        bool is_local = (cg.locals.find(e.text) != cg.locals.end());
+        return unwrap_ref_lvalue(cg, {slot->ptr, slot->type, is_local});
+    }
+
+    if (e.kind == ExprKind::FieldAccess) {
+        LValue base_lv;
+        if (can_attempt_lvalue(e.args[0])) {
+            base_lv = emit_lvalue(cg, e.args[0], report_errors);
+        } else {
+            llvm::Value* base_val = emit_expr(cg, e.args[0]);
+            if (!base_val) return {};
+            if (llvm::Type* ref_elem = get_ref_elem_type(cg, base_val->getType())) {
+                base_lv = {unpack_ref(cg, base_val), ref_elem, false};
+            } else {
+                return fail(e.line, "expression is not addressable for field access '." + e.text + "'");
+            }
+        }
+        if (!base_lv.ptr) return {};
+        base_lv = unwrap_ref_lvalue(cg, base_lv);
+
+        if (auto* st = llvm::dyn_cast<llvm::StructType>(base_lv.type)) {
+            auto dit = cg.struct_decls.find(st->getName().str());
+            int idx = (dit != cg.struct_decls.end()) ? find_field_index(*dit->second, e.text) : -1;
+            if (idx < 0) {
+                return fail(e.line, "cannot access field '." + e.text + "'");
+            }
+            llvm::Value* field_ptr = cg.builder.CreateStructGEP(
+                st, base_lv.ptr, static_cast<unsigned>(idx), e.text + ".ptr");
+            llvm::Type* field_ty = st->getElementType(static_cast<unsigned>(idx));
+            return unwrap_ref_lvalue(cg, {field_ptr, field_ty, base_lv.from_local_stack});
+        }
+
+        if (auto* arr_ty = llvm::dyn_cast<llvm::ArrayType>(base_lv.type)) {
+            if (e.text.size() == 1) {
+                int idx = swizzle_index(e.text[0]);
+                if (idx >= 0 && static_cast<uint64_t>(idx) < arr_ty->getNumElements()) {
+                    llvm::Type* i32_ty = llvm::Type::getInt32Ty(cg.ctx);
+                    llvm::Value* comp_ptr = cg.builder.CreateInBoundsGEP(
+                        arr_ty, base_lv.ptr,
+                        {llvm::ConstantInt::get(i32_ty, 0), llvm::ConstantInt::get(i32_ty, idx)},
+                        e.text + ".ptr");
+                    return {comp_ptr, arr_ty->getElementType(), base_lv.from_local_stack};
+                }
+            }
+        }
+
+        return fail(e.line, "cannot access field '." + e.text + "'");
+    }
+
+    if (e.kind == ExprKind::Index) {
+        llvm::Value* idx = deref_if_ref(cg, emit_expr(cg, e.args[1]));
+        if (!idx) return {};
+
+        if (can_attempt_lvalue(e.args[0])) {
+            LValue base_lv = emit_lvalue(cg, e.args[0], report_errors);
+            if (!base_lv.ptr) return {};
+            base_lv = unwrap_ref_lvalue(cg, base_lv);
+
+            if (llvm::Type* elem_ty = get_dyn_array_elem_type(cg, base_lv.type)) {
+                llvm::Value* arr = cg.builder.CreateLoad(base_lv.type, base_lv.ptr, "arr");
+                llvm::Value* data_ptr = cg.builder.CreateExtractValue(arr, {0}, "arr.ptr");
+                llvm::Value* elem_ptr = cg.builder.CreateInBoundsGEP(elem_ty, data_ptr, {idx}, "elem.ptr");
+                return unwrap_ref_lvalue(cg, {elem_ptr, elem_ty, false});
+            }
+            if (llvm::Type* elem_ty = get_pool_elem_type(cg, base_lv.type)) {
+                llvm::StructType* handle_ty = get_handle_type_for(cg, elem_ty);
+                idx = coerce_to_type(cg, idx, handle_ty, &e.args[1]);
+                if (idx->getType() != handle_ty) {
+                    return fail(e.args[1].line, "Pool index must be a matching Handle<T>");
+                }
+                llvm::Value* pool_val = cg.builder.CreateLoad(base_lv.type, base_lv.ptr, "pool");
+                llvm::Value* pool_ptr = unpack_pool(cg, pool_val);
+                llvm::Value* elem_ptr = cg.builder.CreateCall(
+                    cg.rt_pool_get, {pool_ptr, unpack_handle_index(cg, idx), unpack_handle_gen(cg, idx)}, "pool.slot");
+                return unwrap_ref_lvalue(cg, {elem_ptr, elem_ty, false});
+            }
+            if (auto* arr_ty = llvm::dyn_cast<llvm::ArrayType>(base_lv.type)) {
+                llvm::Value* zero = llvm::ConstantInt::get(llvm::Type::getInt32Ty(cg.ctx), 0);
+                llvm::Value* elem_ptr = cg.builder.CreateInBoundsGEP(arr_ty, base_lv.ptr, {zero, idx}, "elem.ptr");
+                return unwrap_ref_lvalue(cg, {elem_ptr, arr_ty->getElementType(), base_lv.from_local_stack});
+            }
+            return fail(e.line, "cannot index non-array/non-pool expression");
+        }
+
+        llvm::Value* base_val = deref_if_ref(cg, emit_expr(cg, e.args[0]));
+        if (!base_val) return {};
+        if (llvm::Type* elem_ty = get_dyn_array_elem_type(cg, base_val->getType())) {
+            llvm::Value* data_ptr = cg.builder.CreateExtractValue(base_val, {0}, "arr.ptr");
+            llvm::Value* elem_ptr = cg.builder.CreateInBoundsGEP(elem_ty, data_ptr, {idx}, "elem.ptr");
+            return unwrap_ref_lvalue(cg, {elem_ptr, elem_ty, false});
+        }
+        if (llvm::Type* elem_ty = get_pool_elem_type(cg, base_val->getType())) {
+            llvm::StructType* handle_ty = get_handle_type_for(cg, elem_ty);
+            idx = coerce_to_type(cg, idx, handle_ty, &e.args[1]);
+            if (idx->getType() != handle_ty) {
+                return fail(e.args[1].line, "Pool index must be a matching Handle<T>");
+            }
+            llvm::Value* pool_ptr = unpack_pool(cg, base_val);
+            llvm::Value* elem_ptr = cg.builder.CreateCall(
+                cg.rt_pool_get, {pool_ptr, unpack_handle_index(cg, idx), unpack_handle_gen(cg, idx)}, "pool.slot");
+            return unwrap_ref_lvalue(cg, {elem_ptr, elem_ty, false});
+        }
+    }
+
+    return fail(e.line, "expression is not assignable");
+}
+
+llvm::Value* emit_expr_for_type(CpuCodegen& cg, const Expr& expr,
+                                llvm::Type* dst_ty, bool* out_from_local_stack) {
+    if (out_from_local_stack) *out_from_local_stack = false;
+    if (llvm::Type* ref_elem = get_ref_elem_type(cg, dst_ty)) {
+        if (can_attempt_lvalue(expr) && !(expr.kind == ExprKind::Ident && expr.text == FRAME_ARENA_NAME)) {
+            LValue lv = emit_lvalue(cg, expr, true);
+            if (!lv.ptr) return nullptr;
+            if (lv.type != ref_elem) {
+                add_error(cg, expr.line, "Ref<T> target type mismatch");
+                return nullptr;
+            }
+            if (out_from_local_stack) *out_from_local_stack = lv.from_local_stack;
+            return pack_ref(cg, llvm::cast<llvm::StructType>(dst_ty), lv.ptr);
+        }
+
+        llvm::Value* v = emit_expr(cg, expr);
+        if (!v) return nullptr;
+        if (v->getType() == dst_ty) return v;
+        if (v->getType() == get_null_type(cg)) {
+            add_error(cg, expr.line, "cannot bind non-null Ref<T> to 'null'");
+            return nullptr;
+        }
+        if (v->getType() == ref_elem) {
+            add_error(cg, expr.line, "cannot bind Ref<T> to a temporary value; pass a variable, field, or element");
+            return nullptr;
+        }
+        return v;
+    }
+
+    llvm::Value* v = emit_expr(cg, expr);
+    if (!v) return nullptr;
+    return coerce_to_type(cg, v, dst_ty, &expr);
+}
+
+static llvm::Value* emit_ident(CpuCodegen& cg, const Expr& e) {
+    const VarSlot* slot = lookup_var(cg, e.text);
+    if (!slot) {
+        if (e.text == FRAME_ARENA_NAME) {
+            llvm::Value* ptr = cg.builder.CreateCall(cg.rt_frame_arena, {}, "frame.arena");
+            return pack_arena(cg, ptr);
+        }
+        add_error(cg, e.line, "undeclared variable '" + e.text + "'");
+        return nullptr;
+    }
+    return cg.builder.CreateLoad(slot->type, slot->ptr, e.text);
+}
+
+llvm::Value* emit_fn_call(CpuCodegen& cg, llvm::Function* fn, const Expr& e) {
+    llvm::FunctionType* fn_ty = fn->getFunctionType();
+    if (e.args.size() != fn_ty->getNumParams()) {
+        add_error(cg, e.line, "function '" + e.text + "' expects " +
+                              std::to_string(fn_ty->getNumParams()) + " arguments, got " +
+                              std::to_string(e.args.size()));
+        return nullptr;
+    }
+    std::vector<llvm::Value*> args;
+    for (size_t i = 0; i < e.args.size(); i++) {
+        llvm::Type* param_ty = fn_ty->getParamType(static_cast<unsigned>(i));
+        llvm::Value* v = emit_expr_for_type(cg, e.args[i], param_ty);
+        if (!v) return nullptr;
+        if (v->getType() != param_ty) {
+            add_error(cg, e.args[i].line, "argument " + std::to_string(i + 1) +
+                                          " type mismatch in call to '" + e.text + "'");
+            return nullptr;
+        }
+        args.push_back(v);
+    }
+    return cg.builder.CreateCall(fn, args);
+}
+
+llvm::Value* emit_module_call(CpuCodegen& cg, const Expr& e) {
+    auto iit = cg.current_mod->imports.find(e.type.name);
+    if (iit == cg.current_mod->imports.end()) {
+        add_error(cg, e.line, "unknown module '" + e.type.name + "' in '" + e.type.name + "::" + e.text + "'");
+        return nullptr;
+    }
+    auto& fns = cg.mod_functions[iit->second];
+    auto fit = fns.find(e.text);
+    if (fit == fns.end()) {
+        add_error(cg, e.line, "module '" + e.type.name + "' has no function '" + e.text + "'");
+        return nullptr;
+    }
+    return emit_fn_call(cg, fit->second, e);
+}
+
+static llvm::Value* emit_call(CpuCodegen& cg, const Expr& e) {
+    llvm::Value* builtin_out = nullptr;
+    if (try_emit_builtin_call(cg, e, builtin_out)) {
+        return builtin_out;
+    }
+    auto& fns = cg.mod_functions[cg.current_mod->id];
+    auto it = fns.find(e.text);
+    if (it == fns.end()) {
+        add_error(cg, e.line, "unknown function '" + e.text + "'");
+        return nullptr;
+    }
+    return emit_fn_call(cg, it->second, e);
+}
+
+static llvm::Value* emit_struct_lit(CpuCodegen& cg, const Expr& e) {
+    auto sit = cg.structs.find(e.text);
+    auto dit = cg.struct_decls.find(e.text);
+    if (sit == cg.structs.end() || dit == cg.struct_decls.end()) {
+        add_error(cg, e.line, "unknown struct '" + e.text + "'");
+        return nullptr;
+    }
+
+    llvm::Value* agg = llvm::PoisonValue::get(sit->second);
+    for (size_t i = 0; i < e.field_names.size() && i < e.args.size(); i++) {
+        int field_idx = find_field_index(*dit->second, e.field_names[i]);
+        if (field_idx < 0) {
+            add_error(cg, e.args[i].line, "struct '" + e.text + "' has no field '" + e.field_names[i] + "'");
+            return nullptr;
+        }
+        llvm::Type* field_ty = sit->second->getElementType(static_cast<unsigned>(field_idx));
+        llvm::Value* val = emit_expr_for_type(cg, e.args[i], field_ty);
+        if (!val) return nullptr;
+        if (val->getType() != field_ty) {
+            add_error(cg, e.args[i].line, "type mismatch for field '" + e.field_names[i] + "' in struct '" + e.text + "'");
+            return nullptr;
+        }
+        agg = cg.builder.CreateInsertValue(agg, val, {static_cast<unsigned>(field_idx)});
+    }
+    return agg;
+}
+
+static llvm::Value* emit_field_access(CpuCodegen& cg, const Expr& e) {
+    if (can_attempt_lvalue(e.args[0]) && !(e.args[0].kind == ExprKind::Ident && e.args[0].text == FRAME_ARENA_NAME)) {
+        size_t err_before = cg.errors->size();
+        LValue base_lv = emit_lvalue(cg, e.args[0], false);
+        if (base_lv.ptr) {
+            base_lv = unwrap_ref_lvalue(cg, base_lv);
+            if (auto* st = llvm::dyn_cast<llvm::StructType>(base_lv.type)) {
+                if (get_handle_elem_type(cg, st)) {
+                    llvm::Value* h = cg.builder.CreateLoad(st, base_lv.ptr, "handle");
+                    if (e.text == "index") return unpack_handle_index(cg, h);
+                    if (e.text == "gen")   return unpack_handle_gen(cg, h);
+                }
+                auto dit = cg.struct_decls.find(st->getName().str());
+                int idx = (dit != cg.struct_decls.end()) ? find_field_index(*dit->second, e.text) : -1;
+                if (idx >= 0) {
+                    llvm::Value* field_ptr = cg.builder.CreateStructGEP(
+                        st, base_lv.ptr, static_cast<unsigned>(idx), e.text + ".ptr");
+                    return cg.builder.CreateLoad(st->getElementType(static_cast<unsigned>(idx)), field_ptr, e.text);
+                }
+            }
+            if (auto* arr_ty = llvm::dyn_cast<llvm::ArrayType>(base_lv.type)) {
+                if (e.text.size() == 1) {
+                    int idx = swizzle_index(e.text[0]);
+                    if (idx >= 0 && static_cast<uint64_t>(idx) < arr_ty->getNumElements()) {
+                        llvm::Type* i32_ty = llvm::Type::getInt32Ty(cg.ctx);
+                        llvm::Value* comp_ptr = cg.builder.CreateInBoundsGEP(
+                            arr_ty, base_lv.ptr,
+                            {llvm::ConstantInt::get(i32_ty, 0), llvm::ConstantInt::get(i32_ty, idx)},
+                            e.text + ".ptr");
+                        return cg.builder.CreateLoad(arr_ty->getElementType(), comp_ptr, e.text);
+                    }
+                }
+            }
+        }
+        cg.errors->resize(err_before);
+    }
+
+    llvm::Value* base = emit_expr(cg, e.args[0]);
+    if (!base) return nullptr;
+
+    if (llvm::Type* ref_elem = get_ref_elem_type(cg, base->getType())) {
+        llvm::Value* base_ptr = unpack_ref(cg, base);
+        if (auto* st = llvm::dyn_cast<llvm::StructType>(ref_elem)) {
+            if (get_handle_elem_type(cg, st)) {
+                llvm::Value* h = cg.builder.CreateLoad(st, base_ptr, "handle");
+                if (e.text == "index") return unpack_handle_index(cg, h);
+                if (e.text == "gen")   return unpack_handle_gen(cg, h);
+            }
+            auto dit = cg.struct_decls.find(st->getName().str());
+            int idx = (dit != cg.struct_decls.end()) ? find_field_index(*dit->second, e.text) : -1;
+            if (idx >= 0) {
+                llvm::Value* field_ptr = cg.builder.CreateStructGEP(
+                    st, base_ptr, static_cast<unsigned>(idx), e.text + ".ptr");
+                return cg.builder.CreateLoad(st->getElementType(static_cast<unsigned>(idx)), field_ptr, e.text);
+            }
+        }
+        base = cg.builder.CreateLoad(ref_elem, base_ptr, "ref.load");
+    }
+
+    if (auto* st = llvm::dyn_cast<llvm::StructType>(base->getType())) {
+        if (get_handle_elem_type(cg, st)) {
+            if (e.text == "index") return unpack_handle_index(cg, base);
+            if (e.text == "gen")   return unpack_handle_gen(cg, base);
+        }
+        auto dit = cg.struct_decls.find(st->getName().str());
+        int idx = (dit != cg.struct_decls.end()) ? find_field_index(*dit->second, e.text) : -1;
+        if (idx >= 0) return cg.builder.CreateExtractValue(base, {static_cast<unsigned>(idx)});
+    }
+
+    if (llvm::isa<llvm::ArrayType>(base->getType()) && e.text.size() == 1) {
+        int idx = swizzle_index(e.text[0]);
+        if (idx >= 0) return cg.builder.CreateExtractValue(base, {static_cast<unsigned>(idx)});
+    }
+
+    add_error(cg, e.line, "cannot access field '." + e.text + "'");
+    return nullptr;
+}
+
+static llvm::Value* emit_index(CpuCodegen& cg, const Expr& e) {
+    if (can_attempt_lvalue(e)) {
+        LValue lv = emit_lvalue(cg, e, true);
+        if (!lv.ptr) return nullptr;
+        return cg.builder.CreateLoad(lv.type, lv.ptr, "elem");
+    }
+
+    llvm::Value* idx = deref_if_ref(cg, emit_expr(cg, e.args[1]));
+    if (!idx) return nullptr;
+    llvm::Value* base = deref_if_ref(cg, emit_expr(cg, e.args[0]));
+    if (!base) return nullptr;
+
+    if (llvm::Type* elem_ty = get_dyn_array_elem_type(cg, base->getType())) {
+        llvm::Value* data_ptr = cg.builder.CreateExtractValue(base, {0}, "arr.ptr");
+        llvm::Value* ptr = cg.builder.CreateInBoundsGEP(elem_ty, data_ptr, {idx});
+        return cg.builder.CreateLoad(elem_ty, ptr, "elem");
+    }
+    if (llvm::Type* elem_ty = get_pool_elem_type(cg, base->getType())) {
+        llvm::StructType* handle_ty = get_handle_type_for(cg, elem_ty);
+        idx = coerce_to_type(cg, idx, handle_ty, &e.args[1]);
+        if (idx->getType() != handle_ty) {
+            add_error(cg, e.args[1].line, "Pool index must be a matching Handle<T>");
+            return nullptr;
+        }
+        llvm::Value* pool_ptr = unpack_pool(cg, base);
+        llvm::Value* elem_ptr = cg.builder.CreateCall(
+            cg.rt_pool_get, {pool_ptr, unpack_handle_index(cg, idx), unpack_handle_gen(cg, idx)}, "pool.slot");
+        return cg.builder.CreateLoad(elem_ty, elem_ptr, "pool.elem");
+    }
+
+    auto* arr_ty = llvm::dyn_cast<llvm::ArrayType>(base->getType());
+    if (!arr_ty) {
+        add_error(cg, e.line, "cannot index non-array expression");
+        return nullptr;
+    }
+    llvm::Value* zero = llvm::ConstantInt::get(llvm::Type::getInt32Ty(cg.ctx), 0);
+    llvm::Value* tmp = cg.builder.CreateAlloca(arr_ty, nullptr, "idx.tmp");
+    cg.builder.CreateStore(base, tmp);
+    llvm::Value* ptr = cg.builder.CreateInBoundsGEP(arr_ty, tmp, {zero, idx});
+    return cg.builder.CreateLoad(arr_ty->getElementType(), ptr, "elem");
+}
+
+static llvm::Value* emit_unary_minus(CpuCodegen& cg, const Expr& e) {
+    llvm::Value* v = deref_if_ref(cg, emit_expr(cg, e.args[0]));
+    if (!v) return nullptr;
+    if (v->getType()->isFloatTy())   return cg.builder.CreateFNeg(v);
+    if (v->getType()->isIntegerTy()) return cg.builder.CreateNeg(v);
+    add_error(cg, e.line, "unary '-' only supported on int/float");
+    return nullptr;
+}
+
+static llvm::Value* emit_not(CpuCodegen& cg, const Expr& e) {
+    llvm::Value* v = deref_if_ref(cg, emit_expr(cg, e.args[0]));
+    if (!v) return nullptr;
+    if (v->getType()->isIntegerTy(1)) return cg.builder.CreateNot(v);
+    add_error(cg, e.line, "unary '!' only supported on bool");
+    return nullptr;
+}
+
+static llvm::Value* emit_binary(CpuCodegen& cg, const Expr& e) {
+    llvm::Value* lhs = deref_if_ref(cg, emit_expr(cg, e.args[0]));
+    llvm::Value* rhs = deref_if_ref(cg, emit_expr(cg, e.args[1]));
+    if (!lhs || !rhs) return nullptr;
+
+    switch (e.op) {
+        case BinOp::Add:
+            if (lhs->getType()->isFloatTy())   return cg.builder.CreateFAdd(lhs, rhs);
+            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateAdd(lhs, rhs);
+            break;
+        case BinOp::Sub:
+            if (lhs->getType()->isFloatTy())   return cg.builder.CreateFSub(lhs, rhs);
+            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateSub(lhs, rhs);
+            break;
+        case BinOp::Mul:
+            if (lhs->getType()->isFloatTy())   return cg.builder.CreateFMul(lhs, rhs);
+            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateMul(lhs, rhs);
+            break;
+        case BinOp::Div:
+            if (lhs->getType()->isFloatTy())   return cg.builder.CreateFDiv(lhs, rhs);
+            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateSDiv(lhs, rhs);
+            break;
+        case BinOp::Mod:
+            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateSRem(lhs, rhs);
+            break;
+        case BinOp::Eq: {
+            if (lhs->getType() == get_null_type(cg) && rhs->getType() == get_null_type(cg)) {
+                return llvm::ConstantInt::getTrue(cg.ctx);
+            }
+            if (lhs->getType() == get_null_type(cg)) lhs = coerce_to_type(cg, lhs, rhs->getType(), &e.args[0]);
+            if (rhs->getType() == get_null_type(cg)) rhs = coerce_to_type(cg, rhs, lhs->getType(), &e.args[1]);
+            if (lhs->getType()->isFloatTy())   return cg.builder.CreateFCmpOEQ(lhs, rhs);
+            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateICmpEQ(lhs, rhs);
+            if (lhs->getType()->isPointerTy() && rhs->getType()->isPointerTy()) {
+                return cg.builder.CreateICmpEQ(lhs, rhs);
+            }
+            if (get_handle_elem_type(cg, lhs->getType()) && lhs->getType() == rhs->getType()) {
+                llvm::Value* eq_idx = cg.builder.CreateICmpEQ(
+                    unpack_handle_index(cg, lhs), unpack_handle_index(cg, rhs));
+                llvm::Value* eq_gen = cg.builder.CreateICmpEQ(
+                    unpack_handle_gen(cg, lhs), unpack_handle_gen(cg, rhs));
+                return cg.builder.CreateAnd(eq_idx, eq_gen, "handle.eq");
+            }
+            break;
+        }
+        case BinOp::NotEq: {
+            if (lhs->getType() == get_null_type(cg) && rhs->getType() == get_null_type(cg)) {
+                return llvm::ConstantInt::getFalse(cg.ctx);
+            }
+            if (lhs->getType() == get_null_type(cg)) lhs = coerce_to_type(cg, lhs, rhs->getType(), &e.args[0]);
+            if (rhs->getType() == get_null_type(cg)) rhs = coerce_to_type(cg, rhs, lhs->getType(), &e.args[1]);
+            if (lhs->getType()->isFloatTy())   return cg.builder.CreateFCmpONE(lhs, rhs);
+            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateICmpNE(lhs, rhs);
+            if (lhs->getType()->isPointerTy() && rhs->getType()->isPointerTy()) {
+                return cg.builder.CreateICmpNE(lhs, rhs);
+            }
+            if (get_handle_elem_type(cg, lhs->getType()) && lhs->getType() == rhs->getType()) {
+                llvm::Value* ne_idx = cg.builder.CreateICmpNE(
+                    unpack_handle_index(cg, lhs), unpack_handle_index(cg, rhs));
+                llvm::Value* ne_gen = cg.builder.CreateICmpNE(
+                    unpack_handle_gen(cg, lhs), unpack_handle_gen(cg, rhs));
+                return cg.builder.CreateOr(ne_idx, ne_gen, "handle.ne");
+            }
+            break;
+        }
+        case BinOp::Lt:
+            if (lhs->getType()->isFloatTy())   return cg.builder.CreateFCmpOLT(lhs, rhs);
+            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateICmpSLT(lhs, rhs);
+            break;
+        case BinOp::LtEq:
+            if (lhs->getType()->isFloatTy())   return cg.builder.CreateFCmpOLE(lhs, rhs);
+            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateICmpSLE(lhs, rhs);
+            break;
+        case BinOp::Gt:
+            if (lhs->getType()->isFloatTy())   return cg.builder.CreateFCmpOGT(lhs, rhs);
+            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateICmpSGT(lhs, rhs);
+            break;
+        case BinOp::GtEq:
+            if (lhs->getType()->isFloatTy())   return cg.builder.CreateFCmpOGE(lhs, rhs);
+            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateICmpSGE(lhs, rhs);
+            break;
+        case BinOp::And:
+            if (lhs->getType()->isIntegerTy(1)) return cg.builder.CreateAnd(lhs, rhs);
+            break;
+        case BinOp::Or:
+            if (lhs->getType()->isIntegerTy(1)) return cg.builder.CreateOr(lhs, rhs);
+            break;
+    }
+
+    add_error(cg, e.line, "unsupported binary operation");
+    return nullptr;
+}
+
+static llvm::Value* emit_cast(CpuCodegen& cg, const Expr& e) {
+    llvm::Value* v = deref_if_ref(cg, emit_expr(cg, e.args[0]));
+    llvm::Type* dst = lower_type(cg, e.type, e.line);
+    if (!v || !dst) return nullptr;
+
+    llvm::Type* src = v->getType();
+    if (src == dst) return v;
+
+    if (dst->isIntegerTy(1)) {
+        if (src->isIntegerTy()) return cg.builder.CreateICmpNE(v, llvm::ConstantInt::get(src, 0));
+        if (src->isFloatTy())   return cg.builder.CreateFCmpONE(v, llvm::ConstantFP::get(src, 0.0));
+        if (src->isPointerTy()) return cg.builder.CreateIsNotNull(v);
+        if (get_handle_elem_type(cg, src)) {
+            llvm::Value* gen = unpack_handle_gen(cg, v);
+            return cg.builder.CreateICmpNE(gen, llvm::ConstantInt::get(gen->getType(), 0));
+        }
+    }
+
+    if (src->isIntegerTy(1)) {
+        if (dst->isIntegerTy()) return cg.builder.CreateZExt(v, dst);
+        if (dst->isFloatTy())   return cg.builder.CreateUIToFP(v, dst);
+    }
+
+    if (src->isIntegerTy() && dst->isIntegerTy())             return cg.builder.CreateIntCast(v, dst, true);
+    if (src->isIntegerTy() && dst->isFloatTy())               return cg.builder.CreateSIToFP(v, dst);
+    if (src->isFloatTy() && dst->isIntegerTy())               return cg.builder.CreateFPToSI(v, dst);
+    if (src->isFloatingPointTy() && dst->isFloatingPointTy()) return cg.builder.CreateFPCast(v, dst);
+    if (src->isPointerTy() && dst->isIntegerTy())             return cg.builder.CreatePtrToInt(v, dst);
+    if (src->isIntegerTy() && dst->isPointerTy())             return cg.builder.CreateIntToPtr(v, dst);
+
+    add_error(cg, e.line, "cannot cast to '" + e.type.name + "'");
+    return nullptr;
+}
+
+static llvm::Value* emit_bitcast(CpuCodegen& cg, const Expr& e) {
+    llvm::Value* v = deref_if_ref(cg, emit_expr(cg, e.args[0]));
+    llvm::Type* dst = lower_type(cg, e.type, e.line);
+    if (!v || !dst) return nullptr;
+
+    llvm::Type* src = v->getType();
+    if (src == dst) return v;
+
+    const llvm::DataLayout& dl = cg.mod.getDataLayout();
+    uint64_t src_bits = dl.getTypeSizeInBits(src);
+    uint64_t dst_bits = dl.getTypeSizeInBits(dst);
+    if (src_bits != dst_bits) {
+        add_error(cg, e.line, "bitcast size mismatch: " + std::to_string(src_bits) +
+                              " bits -> " + std::to_string(dst_bits) + " bits");
+        return nullptr;
+    }
+
+    if (src->isAggregateType() || dst->isAggregateType()) {
+        llvm::Value* tmp = cg.builder.CreateAlloca(src, nullptr, "bitcast.tmp");
+        cg.builder.CreateStore(v, tmp);
+        return cg.builder.CreateLoad(dst, tmp, "bitcast");
+    }
+
+    return cg.builder.CreateBitCast(v, dst, "bitcast");
+}
+
+static llvm::Value* emit_len(CpuCodegen& cg, const Expr& e) {
+    llvm::Value* v = deref_if_ref(cg, emit_expr(cg, e.args[0]));
+    llvm::Type* dst = lower_type(cg, e.type, e.line);
+    if (!v || !dst) return nullptr;
+    llvm::Type* t = v->getType();
+
+    if (get_dyn_array_elem_type(cg, t)) {
+        return cg.builder.CreateExtractValue(v, {1}, "arr.len");
+    }
+    if (get_pool_elem_type(cg, t)) {
+        llvm::Value* pool_ptr = unpack_pool(cg, v);
+        return cg.builder.CreateCall(cg.rt_pool_count, {pool_ptr}, "pool.len");
+    }
+    if (t->isArrayTy()) {
+        return llvm::ConstantInt::get(dst, t->getArrayNumElements());
+    }
+
+    add_error(cg, e.line, "len() expects an Array or Pool");
+    return nullptr;
+}
+
+static llvm::Value* emit_array(CpuCodegen& cg, const Expr& e) {
+    if (e.args.empty()) {
+        add_error(cg, e.line, "empty array literal is not supported");
+        return nullptr;
+    }
+    std::vector<llvm::Value*> elems;
+    llvm::Type* elem_ty = nullptr;
+    for (const Expr& item : e.args) {
+        llvm::Value* v = deref_if_ref(cg, emit_expr(cg, item));
+        if (!v) return nullptr;
+        if (!elem_ty) {
+            elem_ty = v->getType();
+        } else if (v->getType() != elem_ty) {
+            add_error(cg, item.line, "array element type mismatch");
+            return nullptr;
+        }
+        elems.push_back(v);
+    }
+
+    auto* arr_ty = llvm::ArrayType::get(elem_ty, elems.size());
+    llvm::Value* agg = llvm::PoisonValue::get(arr_ty);
+    for (unsigned i = 0; i < elems.size(); i++) {
+        agg = cg.builder.CreateInsertValue(agg, elems[i], {i});
+    }
+    return agg;
+}
+
+llvm::Value* emit_expr(CpuCodegen& cg, const Expr& e) {
+    switch (e.kind) {
+        case ExprKind::IntLit:      return llvm::ConstantInt::get(llvm::Type::getInt32Ty(cg.ctx), std::stoi(e.text));
+        case ExprKind::FloatLit:    return llvm::ConstantFP::get(llvm::Type::getFloatTy(cg.ctx), std::stof(e.text));
+        case ExprKind::StringLit:   return cg.builder.CreateGlobalString(e.text);
+        case ExprKind::NullLit:     return llvm::Constant::getNullValue(get_null_type(cg));
+        case ExprKind::Ident:       return emit_ident(cg, e);
+        case ExprKind::UnaryPlus:   return emit_expr(cg, e.args[0]);
+        case ExprKind::UnaryMinus:  return emit_unary_minus(cg, e);
+        case ExprKind::UnaryNot:    return emit_not(cg, e);
+        case ExprKind::FieldAccess: return emit_field_access(cg, e);
+        case ExprKind::Index:       return emit_index(cg, e);
+        case ExprKind::Call:        return emit_call(cg, e);
+        case ExprKind::StaticCall:  return emit_static_call(cg, e);
+        case ExprKind::Cast:        return emit_cast(cg, e);
+        case ExprKind::Bitcast:     return emit_bitcast(cg, e);
+        case ExprKind::Len:         return emit_len(cg, e);
+        case ExprKind::StructLit:   return emit_struct_lit(cg, e);
+        case ExprKind::Binary:      return emit_binary(cg, e);
+        case ExprKind::Array:       return emit_array(cg, e);
+        case ExprKind::Tuple:
+            add_error(cg, e.line, "standalone tuple expressions are not supported in CPU codegen yet");
+            return nullptr;
+    }
+    return nullptr;
+}
