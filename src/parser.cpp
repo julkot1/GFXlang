@@ -221,6 +221,28 @@ static Expr parse_literal(Parser& p, ExprKind kind) {
     return e;
 }
 
+static bool is_generic_method_call(const Parser& p) {
+    size_t i = p.pos;
+    int depth = 0;
+    while (i < p.tokens.size()) {
+        TokenKind k = p.tokens[i].kind;
+        if (k == TokenKind::Lt) {
+            depth++;
+        } else if (k == TokenKind::Gt) {
+            depth--;
+            if (depth == 0) {
+                return (i + 1 < p.tokens.size()) && p.tokens[i + 1].kind == TokenKind::LParen;
+            }
+        } else if (k != TokenKind::Ident && k != TokenKind::IntLit &&
+                   k != TokenKind::Comma && k != TokenKind::LParen &&
+                   k != TokenKind::RParen) {
+            return false;
+        }
+        i++;
+    }
+    return false;
+}
+
 static Expr parse_static_call(Parser& p, const Token& name) {
     Type receiver;
     receiver.name = name.text;
@@ -230,11 +252,22 @@ static Expr parse_static_call(Parser& p, const Token& name) {
     }
 
     expect(p, TokenKind::ColonColon, "'::'");
-    Token method = expect(p, TokenKind::Ident, "method name");
+    Token method = expect(p, TokenKind::Ident, "method or variant name");
     std::vector<Type> method_type_args;
-    if (match(p, TokenKind::Lt)) {
+    if (check(p, TokenKind::Lt) && is_generic_method_call(p)) {
+        advance(p);
         method_type_args = parse_type_list(p, TokenKind::Gt, "'>'");
     }
+
+    if (receiver.params.empty() && method_type_args.empty() && !check(p, TokenKind::LParen)) {
+        Expr e;
+        e.kind = ExprKind::ScopedIdent;
+        e.type = receiver;
+        e.text = method.text;
+        e.line = name.line;
+        return e;
+    }
+
     expect(p, TokenKind::LParen, "'('");
 
     Expr e;
@@ -624,6 +657,30 @@ static FnDecl parse_fn(Parser& p) {
     return fn;
 }
 
+
+static EnumDecl parse_enum(Parser& p) {
+    Token kw = expect(p, TokenKind::KwEnum, "'enum'");
+    Token name = expect(p, TokenKind::Ident, "enum name");
+
+    EnumDecl enumDecl;
+    enumDecl.name = name.text;
+    enumDecl.line = kw.line;
+
+    expect(p, TokenKind::LBrace, "'{'");
+    while (!check(p, TokenKind::RBrace) && !at_end(p)) {
+        Token variant = expect(p, TokenKind::Ident, "enum variant name");
+        if (variant.kind == TokenKind::Ident) {
+            enumDecl.values.push_back(variant.text);
+        } else {
+            advance(p); // avoid infinite loop on bad token
+        }
+        if (!match(p, TokenKind::Comma)) break;
+    }
+    expect(p, TokenKind::RBrace, "'}'");
+
+    return enumDecl;
+}
+
 static PipelineDecl parse_pipeline(Parser& p) {
     Token kw = expect(p, TokenKind::KwPipeline, "'pipeline'");
     Token name = expect(p, TokenKind::Ident, "pipeline name");
@@ -723,10 +780,11 @@ bool parse(const std::vector<Token>& tokens, Program& out, std::vector<std::stri
             case TokenKind::KwLet:      out.globals.push_back(parse_global(p)); break;
             case TokenKind::kwExtern:
             case TokenKind::KwFn:       out.functions.push_back(parse_fn(p)); break;
+            case TokenKind::KwEnum:     out.enums.push_back(parse_enum(p)); break;
             default:
                 add_error(p, peek(p), "unexpected top-level token");
                 advance(p);
-                break;
+             break;
         }
     }
     return errors.empty();

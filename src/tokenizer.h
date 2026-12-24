@@ -31,6 +31,9 @@ enum class TokenKind {
     KwBitcast,
     KwLen,
     KwNull,
+    KwEnum,
+    KwConsts,
+    KwTaggedunion,
 
     // Delimiters
     LBrace,    // {

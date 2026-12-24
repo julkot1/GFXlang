@@ -47,6 +47,7 @@ enum class ExprKind {
     Index,
     Call,
     StaticCall,
+    ScopedIdent,
     Cast,
     Bitcast,
     Tuple,
@@ -65,6 +66,13 @@ struct Expr {
     std::vector<Expr> args;               // child exprs (operand, lhs/rhs, base, call args, tuple/array elems, struct values)
     int line = 0;
 };
+
+struct EnumDecl {
+    std::string name;
+    std::vector<std::string> values;
+    int line = 0;
+};
+
 
 enum class StmtKind {
     Return,
@@ -138,6 +146,7 @@ struct Program {
     std::vector<PipelineDecl> pipelines;
     std::vector<GlobalDecl> globals;
     std::vector<FnDecl> functions;
+    std::vector<EnumDecl> enums;
 };
 
 void print_ast(const Program& prog);

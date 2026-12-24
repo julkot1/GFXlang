@@ -112,6 +112,13 @@ llvm::Type* get_ref_elem_type(const CpuCodegen& cg, llvm::Type* ty) {
     return cg.refs.elem(ty);
 }
 
+const EnumDecl* get_enum_decl(const CpuCodegen& cg, llvm::Type* ty) {
+    auto* st = llvm::dyn_cast<llvm::StructType>(ty);
+    if (!st) return nullptr;
+    auto it = cg.enum_by_type.find(st);
+    return (it != cg.enum_by_type.end()) ? it->second : nullptr;
+}
+
 llvm::Value* pack_arena(CpuCodegen& cg, llvm::Value* raw_ptr) {
     llvm::Value* agg = llvm::PoisonValue::get(get_arena_type(cg));
     return cg.builder.CreateInsertValue(agg, raw_ptr, {0}, "arena");
@@ -152,6 +159,15 @@ llvm::Value* pack_ref(CpuCodegen& cg, llvm::StructType* ref_ty, llvm::Value* raw
 
 llvm::Value* unpack_ref(CpuCodegen& cg, llvm::Value* ref_val) {
     return cg.builder.CreateExtractValue(ref_val, {0}, "ref.ptr");
+}
+
+llvm::Value* pack_enum(CpuCodegen& cg, llvm::StructType* enum_ty, llvm::Value* tag_i32) {
+    llvm::Value* agg = llvm::PoisonValue::get(enum_ty);
+    return cg.builder.CreateInsertValue(agg, tag_i32, {0}, "enum");
+}
+
+llvm::Value* unpack_enum(CpuCodegen& cg, llvm::Value* enum_val) {
+    return cg.builder.CreateExtractValue(enum_val, {0}, "enum.tag");
 }
 
 llvm::Value* deref_if_ref(CpuCodegen& cg, llvm::Value* val) {
@@ -231,6 +247,8 @@ static llvm::Type* lower_struct_type(CpuCodegen& cg, const Type& t, int line) {
     if (t.name.empty()) return llvm::Type::getVoidTy(cg.ctx);
     auto it = cg.structs.find(t.name);
     if (it != cg.structs.end()) return it->second;
+    auto eit = cg.enums.find(t.name);
+    if (eit != cg.enums.end()) return eit->second;
     add_error(cg, line, "unknown type '" + t.name + "'");
     return nullptr;
 }

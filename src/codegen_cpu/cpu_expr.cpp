@@ -183,6 +183,26 @@ static llvm::Value* emit_ident(CpuCodegen& cg, const Expr& e) {
     return cg.builder.CreateLoad(slot->type, slot->ptr, e.text);
 }
 
+static llvm::Value* emit_scoped_ident(CpuCodegen& cg, const Expr& e) {
+    auto eit = cg.enums.find(e.type.name);
+    auto dit = cg.enum_decls.find(e.type.name);
+    if (eit == cg.enums.end() || dit == cg.enum_decls.end()) {
+        add_error(cg, e.line, "unknown enum '" + e.type.name + "' in '" + e.type.name + "::" + e.text + "'");
+        return nullptr;
+    }
+
+    const EnumDecl& en = *dit->second;
+    for (size_t i = 0; i < en.values.size(); i++) {
+        if (en.values[i] == e.text) {
+            llvm::Constant* tag = llvm::ConstantInt::get(llvm::Type::getInt32Ty(cg.ctx), static_cast<uint64_t>(i));
+            return llvm::ConstantStruct::get(eit->second, {tag});
+        }
+    }
+
+    add_error(cg, e.line, "enum '" + e.type.name + "' has no variant '" + e.text + "'");
+    return nullptr;
+}
+
 llvm::Value* emit_fn_call(CpuCodegen& cg, llvm::Function* fn, const Expr& e) {
     llvm::FunctionType* fn_ty = fn->getFunctionType();
     if (e.args.size() != fn_ty->getNumParams()) {
@@ -442,6 +462,9 @@ static llvm::Value* emit_binary(CpuCodegen& cg, const Expr& e) {
                     unpack_handle_gen(cg, lhs), unpack_handle_gen(cg, rhs));
                 return cg.builder.CreateAnd(eq_idx, eq_gen, "handle.eq");
             }
+            if (get_enum_decl(cg, lhs->getType()) && lhs->getType() == rhs->getType()) {
+                return cg.builder.CreateICmpEQ(unpack_enum(cg, lhs), unpack_enum(cg, rhs), "enum.eq");
+            }
             break;
         }
         case BinOp::NotEq: {
@@ -461,6 +484,9 @@ static llvm::Value* emit_binary(CpuCodegen& cg, const Expr& e) {
                 llvm::Value* ne_gen = cg.builder.CreateICmpNE(
                     unpack_handle_gen(cg, lhs), unpack_handle_gen(cg, rhs));
                 return cg.builder.CreateOr(ne_idx, ne_gen, "handle.ne");
+            }
+            if (get_enum_decl(cg, lhs->getType()) && lhs->getType() == rhs->getType()) {
+                return cg.builder.CreateICmpNE(unpack_enum(cg, lhs), unpack_enum(cg, rhs), "enum.ne");
             }
             break;
         }
@@ -499,6 +525,16 @@ static llvm::Value* emit_cast(CpuCodegen& cg, const Expr& e) {
 
     llvm::Type* src = v->getType();
     if (src == dst) return v;
+
+    if (get_enum_decl(cg, src)) {
+        llvm::Value* tag = unpack_enum(cg, v);
+        if (dst->isIntegerTy(1)) return cg.builder.CreateICmpNE(tag, llvm::ConstantInt::get(tag->getType(), 0));
+        if (dst->isIntegerTy())  return cg.builder.CreateIntCast(tag, dst, true);
+    }
+    if (get_enum_decl(cg, dst) && src->isIntegerTy()) {
+        llvm::Value* tag = cg.builder.CreateIntCast(v, llvm::Type::getInt32Ty(cg.ctx), true);
+        return pack_enum(cg, llvm::cast<llvm::StructType>(dst), tag);
+    }
 
     if (dst->isIntegerTy(1)) {
         if (src->isIntegerTy()) return cg.builder.CreateICmpNE(v, llvm::ConstantInt::get(src, 0));
@@ -614,6 +650,7 @@ llvm::Value* emit_expr(CpuCodegen& cg, const Expr& e) {
         case ExprKind::Index:       return emit_index(cg, e);
         case ExprKind::Call:        return emit_call(cg, e);
         case ExprKind::StaticCall:  return emit_static_call(cg, e);
+        case ExprKind::ScopedIdent: return emit_scoped_ident(cg, e);
         case ExprKind::Cast:        return emit_cast(cg, e);
         case ExprKind::Bitcast:     return emit_bitcast(cg, e);
         case ExprKind::Len:         return emit_len(cg, e);

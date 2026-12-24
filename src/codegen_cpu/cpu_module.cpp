@@ -17,9 +17,36 @@ static std::string mangle_fn_name(const std::string& name, bool no_gfx) {
     return name;
 }
 
+static void emit_enums(CpuCodegen& cg, const std::vector<LoadedModule>& modules) {
+    llvm::Type* i32_ty = llvm::Type::getInt32Ty(cg.ctx);
+    for (const LoadedModule& m : modules) {
+        for (const EnumDecl& en : m.ast.enums) {
+            if (cg.enums.count(en.name)) {
+                add_error(cg, en.line, "redefinition of enum '" + en.name + "'");
+                continue;
+            }
+            for (size_t i = 0; i < en.values.size(); i++) {
+                for (size_t j = 0; j < i; j++) {
+                    if (en.values[i] == en.values[j]) {
+                        add_error(cg, en.line, "duplicate variant '" + en.values[i] + "' in enum '" + en.name + "'");
+                    }
+                }
+            }
+            llvm::StructType* st = llvm::StructType::create(cg.ctx, {i32_ty}, "enum." + en.name);
+            cg.enums[en.name] = st;
+            cg.enum_decls[en.name] = &en;
+            cg.enum_by_type[st] = &en;
+        }
+    }
+}
+
 static void emit_structs(CpuCodegen& cg, const std::vector<LoadedModule>& modules) {
     for (const LoadedModule& m : modules) {
         for (const StructDecl& st : m.ast.structs) {
+            if (cg.enums.count(st.name)) {
+                add_error(cg, st.line, "struct '" + st.name + "' conflicts with enum of the same name");
+                continue;
+            }
             cg.structs[st.name] = llvm::StructType::create(cg.ctx, st.name);
             cg.struct_decls[st.name] = &st;
         }
@@ -188,6 +215,7 @@ bool codegen_cpu(const std::vector<LoadedModule>& modules,
     if (!cg.no_gfx) {
         declare_gfx_runtime(cg);
     }
+    emit_enums(cg, modules);
     emit_structs(cg, modules);
     emit_globals(cg, modules);
     emit_functions(cg, modules);

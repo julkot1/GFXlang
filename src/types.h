@@ -77,24 +77,28 @@ constexpr const char* TYPE_REF    = "Ref";
 constexpr const char* TYPE_PTR    = "Ptr";
 
 // Language keywords
-constexpr const char* KW_STRUCT   = "struct";
-constexpr const char* KW_PIPELINE = "pipeline";
-constexpr const char* KW_INPUT    = "input";
-constexpr const char* KW_FN       = "fn";
-constexpr const char* KW_RETURN   = "return";
-constexpr const char* KW_LET      = "let";
-constexpr const char* KW_DRAW     = "draw";
-constexpr const char* KW_IF       = "if";
-constexpr const char* KW_ELSE     = "else";
-constexpr const char* KW_AND      = "and";
-constexpr const char* KW_OR       = "or";
-constexpr const char* KW_FOR      = "for";
-constexpr const char* KW_EXTERN   = "extern";
-constexpr const char* KW_IMPORT   = "@import";
-constexpr const char* KW_CAST     = "cast";
-constexpr const char* KW_BITCAST  = "bitcast";
-constexpr const char* KW_LEN      = "len";
-constexpr const char* KW_NULL     = "null";
+constexpr const char* KW_STRUCT      = "struct";
+constexpr const char* KW_PIPELINE    = "pipeline";
+constexpr const char* KW_INPUT       = "input";
+constexpr const char* KW_FN          = "fn";
+constexpr const char* KW_RETURN      = "return";
+constexpr const char* KW_LET         = "let";
+constexpr const char* KW_DRAW        = "draw";
+constexpr const char* KW_IF          = "if";
+constexpr const char* KW_ELSE        = "else";
+constexpr const char* KW_AND         = "and";
+constexpr const char* KW_OR          = "or";
+constexpr const char* KW_FOR         = "for";
+constexpr const char* KW_EXTERN      = "extern";
+constexpr const char* KW_IMPORT      = "@import";
+constexpr const char* KW_CAST        = "cast";
+constexpr const char* KW_BITCAST     = "bitcast";
+constexpr const char* KW_LEN         = "len";
+constexpr const char* KW_NULL        = "null";
+constexpr const char* KW_ENUM        = "enum";
+constexpr const char* KW_CONSTS      = "consts";
+constexpr const char* KW_TAGGEDUNION = "union";
+
 
 
 // Pipeline stage names

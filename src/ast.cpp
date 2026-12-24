@@ -90,6 +90,9 @@ static void print_expr(const Expr& e, int indent) {
             std::cout << ")\n";
             for (const Expr& arg : e.args) print_expr(arg, indent + 1);
             break;
+        case ExprKind::ScopedIdent:
+            std::cout << "ScopedIdent(" << format_type(e.type) << "::" << e.text << ")\n";
+            break;
         case ExprKind::Cast:
             std::cout << "Cast<" << format_type(e.type) << ">\n";
             if (!e.args.empty()) print_expr(e.args[0], indent + 1);
@@ -195,6 +198,15 @@ void print_ast(const Program& prog) {
     for (const ImportDecl& imp : prog.imports) {
         print_indent(1);
         std::cout << "Import " << imp.alias << " (" << (imp.is_std ? "std/" : "") << imp.path << ")\n";
+    }
+
+    for (const EnumDecl& en : prog.enums) {
+        print_indent(1);
+        std::cout << "Enum " << en.name << "\n";
+        for (const std::string& v : en.values) {
+            print_indent(2);
+            std::cout << v << "\n";
+        }
     }
 
     for (const StructDecl& s : prog.structs) {

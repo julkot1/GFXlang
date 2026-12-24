@@ -44,6 +44,9 @@ struct CpuCodegen {
 
     std::unordered_map<std::string, llvm::StructType*> structs;
     std::unordered_map<std::string, const StructDecl*> struct_decls;
+    std::unordered_map<std::string, llvm::StructType*> enums;
+    std::unordered_map<std::string, const EnumDecl*> enum_decls;
+    std::unordered_map<llvm::StructType*, const EnumDecl*> enum_by_type;
     std::unordered_map<std::string, std::unordered_map<std::string, VarSlot>> mod_globals;
     std::unordered_map<std::string, VarSlot> locals;
     std::unordered_map<std::string, std::unordered_map<std::string, llvm::Function*>> mod_functions;
@@ -104,6 +107,7 @@ llvm::StructType* get_handle_type_for(CpuCodegen& cg, llvm::Type* elem_ty);
 llvm::Type*       get_handle_elem_type(const CpuCodegen& cg, llvm::Type* ty);
 llvm::StructType* get_ref_type_for(CpuCodegen& cg, llvm::Type* elem_ty);
 llvm::Type*       get_ref_elem_type(const CpuCodegen& cg, llvm::Type* ty);
+const EnumDecl*   get_enum_decl(const CpuCodegen& cg, llvm::Type* ty);
 
 llvm::Value* pack_arena(CpuCodegen& cg, llvm::Value* raw_ptr);
 llvm::Value* unpack_arena(CpuCodegen& cg, llvm::Value* arena_val);
@@ -114,6 +118,8 @@ llvm::Value* unpack_handle_index(CpuCodegen& cg, llvm::Value* handle_val);
 llvm::Value* unpack_handle_gen(CpuCodegen& cg, llvm::Value* handle_val);
 llvm::Value* pack_ref(CpuCodegen& cg, llvm::StructType* ref_ty, llvm::Value* raw_ptr);
 llvm::Value* unpack_ref(CpuCodegen& cg, llvm::Value* ref_val);
+llvm::Value* pack_enum(CpuCodegen& cg, llvm::StructType* enum_ty, llvm::Value* tag_i32);
+llvm::Value* unpack_enum(CpuCodegen& cg, llvm::Value* enum_val);
 
 llvm::Value* deref_if_ref(CpuCodegen& cg, llvm::Value* val);
 llvm::Value* coerce_to_type(CpuCodegen& cg, llvm::Value* val, llvm::Type* dst_ty, const Expr* src_expr);

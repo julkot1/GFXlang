@@ -9,11 +9,11 @@ extern fn getpid() -> int;
 extern fn putchar(c: int) -> int;
 extern fn puts(s: string) -> int;
 
-// enum Color {
-//     Red,
-//     Green,
-//     Blue,
-// }
+enum Color {
+    Red,
+    Green,
+    Blue,
+}
 
 // typed enum MyEnum<string> {
 //     A = "fdsa",

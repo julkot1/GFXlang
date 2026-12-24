@@ -197,6 +197,17 @@ static llvm::Value* emit_print_call(CpuCodegen& cg, const Expr& e) {
             return cg.builder.CreateCall(cg.rt_print_vec, {tmp, n});
         }
     }
+    if (const EnumDecl* en = get_enum_decl(cg, ty)) {
+        llvm::Value* tag = unpack_enum(cg, v);
+        llvm::Value* label = cg.builder.CreateGlobalString(en->name + "::<invalid>");
+        llvm::Type* i32_ty = llvm::Type::getInt32Ty(cg.ctx);
+        for (size_t i = 0; i < en->values.size(); i++) {
+            llvm::Value* match = cg.builder.CreateICmpEQ(tag, llvm::ConstantInt::get(i32_ty, i));
+            llvm::Value* name_str = cg.builder.CreateGlobalString(en->name + "::" + en->values[i]);
+            label = cg.builder.CreateSelect(match, name_str, label);
+        }
+        return cg.builder.CreateCall(cg.rt_print_str, {label});
+    }
 
     add_error(cg, e.line, "print() does not support this type");
     return nullptr;
