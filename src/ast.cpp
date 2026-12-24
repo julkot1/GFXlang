@@ -43,6 +43,9 @@ static void print_expr(const Expr& e, int indent) {
         case ExprKind::StringLit:
             std::cout << "String(\"" << e.text << "\")\n";
             break;
+        case ExprKind::NullLit:
+            std::cout << "Null\n";
+            break;
         case ExprKind::Ident:
             std::cout << "Ident(" << e.text << ")\n";
             break;

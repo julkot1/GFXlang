@@ -1,0 +1,69 @@
+@import std::io;
+
+struct Vertex {
+    pos: vec3,
+    col: vec3,
+}
+
+struct Enemy {
+    pos: vec3,
+    hp: float,
+    target: Handle<Enemy>,
+}
+
+pipeline TrianglePipeline {
+    input v: Vertex;
+
+    fn vertex -> (vec4, vec3) {
+        return (vec4(v.pos, 1.0), v.col);
+    }
+
+    fn fragment(col: vec3) -> vec4 {
+        return vec4(col, 1.0);
+    }
+}
+
+let pool: Pool<int>;
+let enemies: Pool<Enemy>;
+let mesh: Buffer<Vertex>;
+
+fn init() {
+    window(1280, 720, "GFXlang Pool Example");
+
+    mesh = Buffer<Vertex>::from([
+        Vertex { pos: vec3(-0.5, -0.5, 0.5), col: vec3(1.0, 0.0, 0.0) },
+        Vertex { pos: vec3( 0.5, -0.5, 0.5), col: vec3(0.0, 1.0, 0.0) },
+        Vertex { pos: vec3( 0.0,  0.5, 0.5), col: vec3(0.0, 0.0, 1.0) },
+    ]);
+
+    pool = Pool<int>::new(100);
+    let a = pool::add(10);
+    let b = pool::add(20);
+    pool[a] = pool[a] + pool::get(b);
+    io::print_int(pool[a]); // 30
+    io::putchar(10);
+
+    enemies = Pool<Enemy>::new(MANUAL);
+    let boss = enemies::add(Enemy { pos: vec3(0.0, 0.0, 0.0), hp: 100.0, target: null });
+    let grunt = enemies::add(Enemy { pos: vec3(2.0, 0.0, 0.0), hp: 20.0, target: boss });
+
+    io::print_int(len(enemies)); // 2
+    io::putchar(10);
+    io::print_int(boss.hp);
+
+    enemies::remove(boss);
+
+    if (enemies::valid(enemies[grunt].target)) {
+        io::print_str("target alive");
+    } else {
+        io::print_str("target removed (stale handle caught)");
+    }
+
+    pool::free();
+    enemies::free();
+}
+
+fn loop(dt: float) {
+    clear(vec4(0.08, 0.09, 0.11, 1.0));
+    draw TrianglePipeline(mesh);
+}
