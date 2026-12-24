@@ -487,11 +487,10 @@ static Stmt parse_assign_or_expr(Parser& p, bool require_semi = true) {
             s.line = lhs.line;
             return s;
         }
-        if (lhs.kind == ExprKind::Index && lhs.args.size() == 2 && lhs.args[0].kind == ExprKind::Ident) {
+        if (lhs.kind == ExprKind::FieldAccess || lhs.kind == ExprKind::Index) {
             Stmt s;
-            s.kind = StmtKind::IndexAssign;
-            s.name = lhs.args[0].text;
-            s.args.push_back(lhs.args[1]);
+            s.kind = StmtKind::LValueAssign;
+            s.args.push_back(lhs);
             s.has_expr = true;
             s.expr = rhs;
             s.line = lhs.line;

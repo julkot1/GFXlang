@@ -29,12 +29,13 @@ let mesh: Buffer<Vertex>;
 
 fn init() {
     window(1280, 720, "GFXlang Pool Example");
-
+    
     mesh = Buffer<Vertex>::from([
         Vertex { pos: vec3(-0.5, -0.5, 0.5), col: vec3(1.0, 0.0, 0.0) },
         Vertex { pos: vec3( 0.5, -0.5, 0.5), col: vec3(0.0, 1.0, 0.0) },
         Vertex { pos: vec3( 0.0,  0.5, 0.5), col: vec3(0.0, 0.0, 1.0) },
     ]);
+    let x : vec3 = vec3(-0.5, -0.5, 0.5);
 
     pool = Pool<int>::new(100);
     let a = pool::add(10);
@@ -49,7 +50,6 @@ fn init() {
 
     io::print_int(len(enemies)); // 2
     io::putchar(10);
-    io::print_int(boss.hp);
 
     enemies::remove(boss);
 

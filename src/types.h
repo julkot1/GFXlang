@@ -43,6 +43,7 @@ constexpr const char* POOL_FREE_FUNC_NAME     = "__gfxlang_pool_free";
 constexpr const char* METHOD_FROM             = "from";
 constexpr const char* METHOD_NEW              = "new";
 constexpr const char* METHOD_ALLOC            = "alloc";
+constexpr const char* METHOD_ALLOC_ONE        = "alloc_one";
 constexpr const char* METHOD_RESET            = "reset";
 constexpr const char* METHOD_FREE             = "free";
 constexpr const char* METHOD_ADD              = "add";
@@ -50,6 +51,7 @@ constexpr const char* METHOD_REMOVE           = "remove";
 constexpr const char* METHOD_VALID            = "valid";
 constexpr const char* METHOD_GET              = "get";
 constexpr const char* METHOD_SET              = "set";
+constexpr const char* METHOD_REF              = "ref";
 constexpr const char* FRAME_ARENA_NAME        = "frame";
 
 // Built-in type names
