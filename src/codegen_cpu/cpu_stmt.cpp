@@ -228,7 +228,118 @@ static void emit_for(CpuCodegen& cg, const Stmt& st) {
         delete merge_bb;
     }
 }
+static llvm::Value* extract_switch_key(CpuCodegen& cg, llvm::Value* v) {
+    llvm::Type* ty = v->getType();
+    if (ty->isIntegerTy())         return v;
+    if (get_enum_decl(cg, ty))     return unpack_enum(cg, v);
+    if (get_const_decl(cg, ty))    return unpack_const_tag(cg, v);
+    return nullptr;
+}
 
+static bool is_wildcard_case(const Expr& e) {
+    return e.kind == ExprKind::Ident && e.text == "_";
+}
+
+static void emit_switch(CpuCodegen& cg, const Stmt& st) {
+    llvm::Value* subj = deref_if_ref(cg, emit_expr(cg, st.expr));
+    if (!subj) return;
+
+    llvm::Type* subj_ty = subj->getType();
+    llvm::Value* subj_key = extract_switch_key(cg, subj);
+    if (!subj_key) {
+        add_error(cg, st.line, "switch expression must be int, bool, enum, or consts");
+        return;
+    }
+
+    llvm::Function* fn = cg.builder.GetInsertBlock()->getParent();
+    llvm::BasicBlock* entry_bb = cg.builder.GetInsertBlock();
+    llvm::BasicBlock* merge_bb = llvm::BasicBlock::Create(cg.ctx, "switch.end");
+    llvm::BasicBlock* default_bb = nullptr;
+
+    struct PendingCase {
+        llvm::ConstantInt* key;
+        llvm::BasicBlock* bb;
+        const SwitchCase* ast;
+    };
+    std::vector<PendingCase> cases;
+    const SwitchCase* default_ast = nullptr;
+    std::unordered_set<int64_t> seen_keys;
+
+    // 1. Validate case values in the current block before creating the SwitchInst
+    for (const SwitchCase& sc : st.switch_cases) {
+        if (is_wildcard_case(sc.cond_value)) {
+            if (default_bb) {
+                add_error(cg, sc.cond_value.line, "duplicate '_' default case in switch");
+                delete merge_bb;
+                return;
+            }
+            default_bb = llvm::BasicBlock::Create(cg.ctx, "switch.default");
+            default_ast = &sc;
+            continue;
+        }
+
+        llvm::Value* cv = deref_if_ref(cg, emit_expr(cg, sc.cond_value));
+        if (!cv) { delete merge_bb; delete default_bb; return; }
+        cv = coerce_to_type(cg, cv, subj_ty, &sc.cond_value);
+        if (cv->getType() != subj_ty) {
+            add_error(cg, sc.cond_value.line, "switch case type mismatch");
+            delete merge_bb; delete default_bb;
+            return;
+        }
+
+
+        llvm::Value* key_val = extract_switch_key(cg, cv);
+        auto* ci = llvm::dyn_cast_or_null<llvm::ConstantInt>(key_val);
+        if (!ci) {
+            add_error(cg, sc.cond_value.line, "switch case value must be a compile-time constant");
+            delete merge_bb; delete default_bb;
+            return;
+        }
+
+        int64_t raw = ci->getSExtValue();
+        if (!seen_keys.insert(raw).second) {
+            add_error(cg, sc.cond_value.line, "duplicate case value in switch");
+            delete merge_bb; delete default_bb;
+            return;
+        }
+
+        cases.push_back({ci, llvm::BasicBlock::Create(cg.ctx, "switch.case"), &sc});
+    }
+
+    // 2. Emit SwitchInst in entry_bb
+    cg.builder.SetInsertPoint(entry_bb);
+    llvm::BasicBlock* fallback_bb = default_bb ? default_bb : merge_bb;
+    llvm::SwitchInst* sw = cg.builder.CreateSwitch(subj_key, fallback_bb, static_cast<unsigned>(cases.size()));
+
+    // 3. Emit each arm body
+    auto emit_arm = [&](llvm::BasicBlock* bb, const std::vector<Stmt>& body) {
+        bb->insertInto(fn);
+        cg.builder.SetInsertPoint(bb);
+        auto saved_locals = cg.locals;
+        emit_block_stmts(cg, body);
+        cg.locals = saved_locals;
+        if (!cg.builder.GetInsertBlock()->hasTerminator()) {
+            cg.builder.CreateBr(merge_bb);
+        }
+    };
+
+    for (const PendingCase& pc : cases) {
+        sw->addCase(pc.key, pc.bb);
+        emit_arm(pc.bb, pc.ast->body);
+    }
+
+    if (default_bb) {
+        emit_arm(default_bb, default_ast->body);
+    }
+
+    // 4. Attach or clean up merge_bb
+    if (!merge_bb->use_empty()) {
+        merge_bb->insertInto(fn);
+        cg.builder.SetInsertPoint(merge_bb);
+    } else {
+        delete merge_bb;
+	}
+}
 void emit_stmt(CpuCodegen& cg, const Stmt& st) {
     switch (st.kind) {
         case StmtKind::Return:       emit_return(cg, st); break;
@@ -240,5 +351,6 @@ void emit_stmt(CpuCodegen& cg, const Stmt& st) {
         case StmtKind::If:           emit_if(cg, st); break;
         case StmtKind::Else:         break;
         case StmtKind::For:          emit_for(cg, st); break;
+        case StmtKind::Switch:       emit_switch(cg, st); break;
     }
 }

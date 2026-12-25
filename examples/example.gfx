@@ -71,11 +71,22 @@ fn init() {
     {
         d[i] = d[i] * 2;
     }
-    for(let i : int = 0; i < x; i = i +1)
-    {
-        io::print_int(d[i]);
-        io::putchar(10);
+    // for(let i : int = 0; i < x; i = i +1)
+    // {
+    //     io::print_int(d[i]);
+    //     io::putchar(10);
 
+    // }
+
+    let f : int = 12;
+
+    switch(f) {
+        10 -> {
+            io::print_int(1200);
+        }
+        12 -> {
+            io::print_int(100);
+        }
     }
 }
 

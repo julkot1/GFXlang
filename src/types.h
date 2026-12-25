@@ -98,7 +98,7 @@ constexpr const char* KW_NULL        = "null";
 constexpr const char* KW_ENUM        = "enum";
 constexpr const char* KW_CONSTS      = "consts";
 constexpr const char* KW_TAGGEDUNION = "union";
-
+constexpr const char* KW_SWITCH      = "switch";
 
 
 // Pipeline stage names

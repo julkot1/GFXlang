@@ -570,6 +570,26 @@ static Stmt parse_if(Parser& p) {
     return s;
 }
 
+static Stmt parse_switch(Parser& p) {
+    Token kw = advance(p);
+    Stmt s;
+    s.kind = StmtKind::Switch;
+    s.line = kw.line;
+    s.has_expr = true;
+    s.expr = parse_expr(p);
+    
+    expect(p, TokenKind::LBrace, "'{'");
+    while (!check(p, TokenKind::RBrace) && !at_end(p)) {
+        SwitchCase sc;
+        sc.cond_value = parse_expr(p);
+        expect(p, TokenKind::Arrow, "'->'");
+        sc.body = parse_block(p);
+        s.switch_cases.push_back(sc);
+    }
+    expect(p, TokenKind::RBrace, "'}'");
+
+    return s;
+}
 
 static Stmt parse_for(Parser& p) {
     Token kw = advance(p);
@@ -609,6 +629,7 @@ static Stmt parse_stmt(Parser& p) {
         case TokenKind::KwDraw:   return parse_draw(p);
         case TokenKind::KwIf:     return parse_if(p);
         case TokenKind::kwFor:    return parse_for(p);
+        case TokenKind::KwSwitch: return parse_switch(p);
         case TokenKind::KwElse:
             add_error(p, peek(p), "unexpected 'else' without matching 'if'");
             advance(p);

@@ -34,6 +34,7 @@ enum class TokenKind {
     KwEnum,
     KwConsts,
     KwTaggedunion,
+    KwSwitch,
 
     // Delimiters
     LBrace,    // {

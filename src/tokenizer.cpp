@@ -26,6 +26,7 @@ static const std::unordered_map<std::string, TokenKind> kKeywords = {
     {KW_ENUM, TokenKind::KwEnum},
     {KW_CONSTS, TokenKind::KwConsts},
     {KW_TAGGEDUNION, TokenKind::KwTaggedunion},
+    {KW_SWITCH, TokenKind::KwSwitch},
 
 };
 
@@ -90,6 +91,7 @@ const char* token_kind_name(TokenKind kind) {
         case TokenKind::KwEnum:     return "KwEnum";
         case TokenKind::KwConsts:   return "KwConsts";
         case TokenKind::KwTaggedunion:return "KwTaggedUnion";
+        case TokenKind::KwSwitch:   return "KwSwitch";
     }
     return "Unknown";
 }

@@ -139,7 +139,7 @@ fn init() {
 
     // --- D. Using Palette<vec3> directly in Vertex literals for GPU upload ---
     mesh = Buffer<Vertex>::from([
-        Vertex { pos: vec3(-0.5, -0.5, 0.5), col: Palette::re`d },
+        Vertex { pos: vec3(-0.5, -0.5, 0.5), col: Palette::red },
         Vertex { pos: vec3( 0.5, -0.5, 0.5), col: Palette::green },
         Vertex { pos: vec3( 0.0,  0.5, 0.5), col: cfg.accent },
     ]);

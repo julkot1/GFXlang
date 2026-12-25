@@ -1,0 +1,70 @@
+@import std::io;
+
+struct Vertex {
+    pos: vec3,
+    col: vec3,
+}
+
+enum Mode {
+    Red,
+    Green,
+    Blue,
+}
+
+consts Palette<vec3> {
+    red = vec3(1.0, 0.2, 0.2),
+    green = vec3(0.2, 0.9, 0.4),
+    blue = vec3(0.2, 0.5, 1.0),
+}
+
+pipeline TrianglePipeline {
+    input v: Vertex;
+
+    fn vertex -> (vec4, vec3) {
+        return (vec4(v.pos, 1.0), v.col);
+    }
+
+    fn fragment(col: vec3) -> vec4 {
+        return vec4(col, 1.0);
+    }
+}
+
+let mesh: Buffer<Vertex>;
+
+fn mode_color(m: Mode) -> vec3 {
+    switch (m) {
+        Mode::Red -> { return Palette::red; }
+        Mode::Green -> { return Palette::green; }
+        _ -> { return Palette::blue; }
+    }
+}
+
+fn init() {
+    window(1280, 720, "GFXlang Switch Example");
+
+    let code: int = 2;
+    switch (code) {
+        1 -> { io::print_str("one"); }
+        2 -> { io::print_str("two"); }
+        _ -> { io::print_str("other"); }
+    }
+
+    let tint = Palette::green;
+    switch (tint) {
+        Palette::red -> { io::print_int(1); }
+        Palette::green -> { io::print_int(2); }
+        Palette::blue -> { io::print_int(3); }
+    }
+    io::putchar(10);
+
+    mesh = Buffer<Vertex>::from([
+        Vertex { pos: vec3(-0.5, -0.5, 0.5), col: mode_color(Mode::Red) },
+        Vertex { pos: vec3( 0.5, -0.5, 0.5), col: mode_color(Mode::Green) },
+        Vertex { pos: vec3( 0.0,  0.5, 0.5), col: mode_color(Mode::Blue) },
+    ]);
+}
+
+fn loop(dt: float) {
+    clear(vec4(0.08, 0.09, 0.11, 1.0));
+    draw TrianglePipeline(mesh);
+}
