@@ -1,0 +1,151 @@
+@import std::io;
+
+struct Vertex {
+    pos: vec3,
+    col: vec3,
+}
+
+consts WindowCfg<int> {
+    width = 1280,
+    height = 720,
+}
+
+consts Paths<string> {
+    title = "GFXlang Consts<T> Example",
+    home = "/home",
+    tmp = "/tmp",
+    home_alias = "/home",
+}
+
+consts Physics<float> {
+    gravity = -9.81,
+    jump_impulse = 5.5,
+    dt_fixed = 1.0 / 60.0,
+}
+
+consts Palette<vec3> {
+    red = vec3(1.0, 0.2, 0.2),
+    green = vec3(0.2, 0.9, 0.4),
+    blue = vec3(0.2, 0.5, 1.0),
+    gold = vec3(1.0, 0.85, 0.2),
+}
+
+consts Theme<vec4> {
+    bg = vec4(0.08, 0.09, 0.11, 1.0),
+}
+
+struct SpawnPoint {
+    id: int,
+    pos: vec3,
+}
+
+consts Spawns<SpawnPoint> {
+    center = SpawnPoint { id: 1, pos: vec3(0.0, 0.0, 0.0) },
+    ledge = SpawnPoint { id: 2, pos: vec3(4.0, 2.5, 0.0) },
+}
+
+struct AppConfig {
+    active_dir: Paths,
+    accent: Palette,
+}
+
+pipeline TrianglePipeline {
+    input v: Vertex;
+
+    fn vertex -> (vec4, vec3) {
+        return (vec4(v.pos, 1.0), v.col);
+    }
+
+    fn fragment(col: vec3) -> vec4 {
+        return vec4(col, 1.0);
+    }
+}
+
+let mesh: Buffer<Vertex>;
+
+// 1. Passing consts<T> by value preserves {i32 tag, T} for O(1) tag comparison
+fn is_tmp_path(p: Paths) -> bool {
+    return p == Paths::tmp;
+}
+
+// 2. Mutating a consts<T> variable in place via Ref<Paths>
+fn redirect_to_tmp(p: Ref<Paths>) {
+    p = Paths::tmp;
+}
+
+// 3. Function expecting underlying T receives unwrapped value automatically
+fn print_labeled_path(label: string, path: string) {
+    io::print_str(label);
+    io::print_str(path);
+}
+
+fn init() {
+    // WindowCfg<int> and Paths<string> unwrap to int and string in expressions
+    window(WindowCfg::width, WindowCfg::height, Paths::title);
+
+    // --- A. Tag equality & Ref<Paths> mutation ---
+    let dir = Paths::home;
+    let alias: Paths<string> = Paths<string>::home_alias;
+
+    if (dir == Paths::home) {
+        io::print_str("dir is Paths::home");
+    }
+    // Same underlying "/home" string, but distinct consts variants (tags 1 vs 3)
+    if (dir != alias) {
+        io::print_str("Paths::home != Paths::home_alias (distinct tags)");
+    }
+
+    print_labeled_path("initial:", dir);
+    redirect_to_tmp(dir);
+    if (is_tmp_path(dir)) {
+        print(dir); // /tmp
+    }
+
+    let raw_dir: string = dir;
+    print_labeled_path("unwrapped string:", raw_dir);
+
+    // --- B. Numeric consts<int> & consts<float> in arithmetic/casts ---
+    let aspect_x100: int = (WindowCfg::width * 100) / WindowCfg::height;
+    io::print_int(aspect_x100); // 177
+    io::putchar(10);
+
+    let step_vy: float = Physics::jump_impulse + Physics::gravity * Physics::dt_fixed;
+    io::print_int(cast<int>(step_vy * 100.0)); // 533
+    io::putchar(10);
+
+    // --- C. Vector & struct consts: swizzling, field access, struct fields ---
+    let tint = Palette::gold;
+    if (tint == Palette::gold) {
+        print(tint); // (1, 0.85, 0.2)
+        io::print_int(cast<int>(tint.g * 100.0)); // 85
+        io::putchar(10);
+    }
+
+    let sp = Spawns::ledge;
+    if (sp != Spawns::center) {
+        io::print_int(sp.id);                  // 2
+        io::putchar(32);
+        io::print_int(cast<int>(sp.pos.x));    // 4
+        io::putchar(10);
+    }
+
+    let cfg = AppConfig {
+        active_dir: Paths::home,
+        accent: Palette::blue,
+    };
+    if (cfg.active_dir == Paths::home and cfg.accent == Palette::blue) {
+        print(cfg.active_dir); // /home
+    }
+
+    // --- D. Using Palette<vec3> directly in Vertex literals for GPU upload ---
+    mesh = Buffer<Vertex>::from([
+        Vertex { pos: vec3(-0.5, -0.5, 0.5), col: Palette::re`d },
+        Vertex { pos: vec3( 0.5, -0.5, 0.5), col: Palette::green },
+        Vertex { pos: vec3( 0.0,  0.5, 0.5), col: cfg.accent },
+    ]);
+}
+
+fn loop(dt: float) {
+    clear(Theme::bg);
+    draw TrianglePipeline(mesh);
+}

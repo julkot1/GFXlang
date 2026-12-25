@@ -259,7 +259,7 @@ static Expr parse_static_call(Parser& p, const Token& name) {
         method_type_args = parse_type_list(p, TokenKind::Gt, "'>'");
     }
 
-    if (receiver.params.empty() && method_type_args.empty() && !check(p, TokenKind::LParen)) {
+    if (method_type_args.empty() && !check(p, TokenKind::LParen)) {
         Expr e;
         e.kind = ExprKind::ScopedIdent;
         e.type = receiver;
@@ -672,13 +672,43 @@ static EnumDecl parse_enum(Parser& p) {
         if (variant.kind == TokenKind::Ident) {
             enumDecl.values.push_back(variant.text);
         } else {
-            advance(p); // avoid infinite loop on bad token
+            advance(p);
         }
         if (!match(p, TokenKind::Comma)) break;
     }
     expect(p, TokenKind::RBrace, "'}'");
 
     return enumDecl;
+}
+
+
+static ConstDecl parse_consts(Parser& p) {
+    Token kw = expect(p, TokenKind::KwConsts, "'consts'");
+    Token name = expect(p, TokenKind::Ident, "consts name");
+
+    ConstDecl consts;
+    consts.name = name.text;
+    consts.line = kw.line;
+
+    expect(p, TokenKind::Lt, "'<'");
+    consts.type = parse_type(p);
+    expect(p, TokenKind::Gt, "'>'");
+
+    expect(p, TokenKind::LBrace, "'{'");
+    while (!check(p, TokenKind::RBrace) && !at_end(p)) {
+        Token entry = expect(p, TokenKind::Ident, "const name");
+        if (entry.kind == TokenKind::Ident) {
+            expect(p, TokenKind::Eq, "'='");
+            Expr value = parse_expr(p);
+            consts.values.emplace_back(entry.text, std::move(value));
+        } else {
+            advance(p); // avoid infinite loop on bad token
+        }
+        if (!match(p, TokenKind::Comma)) break;
+    }
+    expect(p, TokenKind::RBrace, "'}'");
+
+    return consts;
 }
 
 static PipelineDecl parse_pipeline(Parser& p) {
@@ -781,10 +811,11 @@ bool parse(const std::vector<Token>& tokens, Program& out, std::vector<std::stri
             case TokenKind::kwExtern:
             case TokenKind::KwFn:       out.functions.push_back(parse_fn(p)); break;
             case TokenKind::KwEnum:     out.enums.push_back(parse_enum(p)); break;
+            case TokenKind::KwConsts:   out.consts.push_back(parse_consts(p)); break;
             default:
                 add_error(p, peek(p), "unexpected top-level token");
                 advance(p);
-             break;
+                break;
         }
     }
     return errors.empty();

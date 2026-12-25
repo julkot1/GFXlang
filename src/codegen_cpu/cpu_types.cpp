@@ -119,6 +119,13 @@ const EnumDecl* get_enum_decl(const CpuCodegen& cg, llvm::Type* ty) {
     return (it != cg.enum_by_type.end()) ? it->second : nullptr;
 }
 
+const ConstDecl* get_const_decl(const CpuCodegen& cg, llvm::Type* ty) {
+    auto* st = llvm::dyn_cast<llvm::StructType>(ty);
+    if (!st) return nullptr;
+    auto it = cg.const_by_type.find(st);
+    return (it != cg.const_by_type.end()) ? it->second : nullptr;
+}
+
 llvm::Value* pack_arena(CpuCodegen& cg, llvm::Value* raw_ptr) {
     llvm::Value* agg = llvm::PoisonValue::get(get_arena_type(cg));
     return cg.builder.CreateInsertValue(agg, raw_ptr, {0}, "arena");
@@ -170,12 +177,39 @@ llvm::Value* unpack_enum(CpuCodegen& cg, llvm::Value* enum_val) {
     return cg.builder.CreateExtractValue(enum_val, {0}, "enum.tag");
 }
 
+llvm::Value* pack_const(CpuCodegen& cg, llvm::StructType* const_ty,
+                        llvm::Value* tag_i32, llvm::Value* val) {
+    llvm::Value* agg = llvm::PoisonValue::get(const_ty);
+    agg = cg.builder.CreateInsertValue(agg, tag_i32, {0});
+    return cg.builder.CreateInsertValue(agg, val, {1}, "const");
+}
+
+llvm::Value* unpack_const_tag(CpuCodegen& cg, llvm::Value* const_val) {
+    return cg.builder.CreateExtractValue(const_val, {0}, "const.tag");
+}
+
+llvm::Value* unpack_const_val(CpuCodegen& cg, llvm::Value* const_val) {
+    return cg.builder.CreateExtractValue(const_val, {1}, "const.val");
+}
+
 llvm::Value* deref_if_ref(CpuCodegen& cg, llvm::Value* val) {
     if (!val) return nullptr;
     if (llvm::Type* elem_ty = get_ref_elem_type(cg, val->getType())) {
         return cg.builder.CreateLoad(elem_ty, unpack_ref(cg, val), "ref.load");
     }
     return val;
+}
+
+llvm::Value* unwrap_const(CpuCodegen& cg, llvm::Value* val) {
+    if (!val) return nullptr;
+    if (get_const_decl(cg, val->getType())) {
+        return unpack_const_val(cg, val);
+    }
+    return val;
+}
+
+llvm::Value* eval_rvalue(CpuCodegen& cg, llvm::Value* val) {
+    return unwrap_const(cg, deref_if_ref(cg, val));
 }
 
 llvm::Value* coerce_to_type(CpuCodegen& cg, llvm::Value* val, llvm::Type* dst_ty,
@@ -194,17 +228,26 @@ llvm::Value* coerce_to_type(CpuCodegen& cg, llvm::Value* val, llvm::Type* dst_ty
         if (ref_elem == dst_ty) {
             return cg.builder.CreateLoad(ref_elem, unpack_ref(cg, val), "ref.load");
         }
-        llvm::Type* dst_elem = get_dyn_array_elem_type(cg, dst_ty);
-        auto* ref_arr = llvm::dyn_cast<llvm::ArrayType>(ref_elem);
-        if (dst_elem && ref_arr && ref_arr->getElementType() == dst_elem) {
-            llvm::Value* data_ptr = unpack_ref(cg, val);
-            llvm::Type* i32_ty = llvm::Type::getInt32Ty(cg.ctx);
-            llvm::Value* len_val = llvm::ConstantInt::get(i32_ty, ref_arr->getNumElements());
-            llvm::Value* agg = llvm::PoisonValue::get(dst_ty);
-            agg = cg.builder.CreateInsertValue(agg, data_ptr, {0});
-            agg = cg.builder.CreateInsertValue(agg, len_val, {1}, "arr.view");
-            return agg;
+        if (get_const_decl(cg, ref_elem)) {
+            val = cg.builder.CreateLoad(ref_elem, unpack_ref(cg, val), "ref.load");
+        } else {
+            llvm::Type* dst_elem = get_dyn_array_elem_type(cg, dst_ty);
+            auto* ref_arr = llvm::dyn_cast<llvm::ArrayType>(ref_elem);
+            if (dst_elem && ref_arr && ref_arr->getElementType() == dst_elem) {
+                llvm::Value* data_ptr = unpack_ref(cg, val);
+                llvm::Type* i32_ty = llvm::Type::getInt32Ty(cg.ctx);
+                llvm::Value* len_val = llvm::ConstantInt::get(i32_ty, ref_arr->getNumElements());
+                llvm::Value* agg = llvm::PoisonValue::get(dst_ty);
+                agg = cg.builder.CreateInsertValue(agg, data_ptr, {0});
+                agg = cg.builder.CreateInsertValue(agg, len_val, {1}, "arr.view");
+                return agg;
+            }
         }
+    }
+
+    if (get_const_decl(cg, val->getType())) {
+        val = unpack_const_val(cg, val);
+        if (val->getType() == dst_ty) return val;
     }
 
     llvm::Type* dst_elem = get_dyn_array_elem_type(cg, dst_ty);
@@ -249,6 +292,24 @@ static llvm::Type* lower_struct_type(CpuCodegen& cg, const Type& t, int line) {
     if (it != cg.structs.end()) return it->second;
     auto eit = cg.enums.find(t.name);
     if (eit != cg.enums.end()) return eit->second;
+    auto cit = cg.consts.find(t.name);
+    if (cit != cg.consts.end()) {
+        if (!t.params.empty()) {
+            const ConstDecl* cd = cg.const_decls.at(t.name);
+            if (t.params.size() != 1) {
+                add_error(cg, line, "consts type '" + t.name + "' expects a single type argument");
+                return nullptr;
+            }
+            llvm::Type* arg_ty = lower_type(cg, t.params[0], line);
+            llvm::Type* expected_ty = lower_type(cg, cd->type, cd->line);
+            if (!arg_ty || !expected_ty) return nullptr;
+            if (arg_ty != expected_ty) {
+                add_error(cg, line, "type argument mismatch for consts '" + t.name + "'");
+                return nullptr;
+            }
+        }
+        return cit->second;
+    }
     add_error(cg, line, "unknown type '" + t.name + "'");
     return nullptr;
 }

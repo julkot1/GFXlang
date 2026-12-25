@@ -114,12 +114,12 @@ static void emit_draw(CpuCodegen& cg, const Stmt& st) {
         return;
     }
     llvm::Value* pipe_name = cg.builder.CreateGlobalString(st.name);
-    llvm::Value* mesh = deref_if_ref(cg, emit_expr(cg, st.args[0]));
+    llvm::Value* mesh = eval_rvalue(cg, emit_expr(cg, st.args[0]));
     if (mesh) cg.builder.CreateCall(cg.rt_draw, {pipe_name, mesh});
 }
 
 llvm::Value* emit_cond_i1(CpuCodegen& cg, const Expr& e) {
-    llvm::Value* v = deref_if_ref(cg, emit_expr(cg, e));
+    llvm::Value* v = eval_rvalue(cg, emit_expr(cg, e));
     if (!v) return nullptr;
     llvm::Type* ty = v->getType();
     if (ty->isIntegerTy(1)) return v;

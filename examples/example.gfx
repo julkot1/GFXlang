@@ -14,14 +14,17 @@ enum Color {
     Green,
     Blue,
 }
-
+consts Paths<string> {
+    home = "/home",
+    tmp = "/tmp"
+}
 // typed enum MyEnum<string> {
 //     A = "fdsa",
 //     B = "hello",
 //     C = "world",
 // }
 
-// tagged union MyUnion {
+// union MyUnion {
 //     a: int,
 //     b: float,
 // }

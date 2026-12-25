@@ -209,6 +209,16 @@ void print_ast(const Program& prog) {
         }
     }
 
+    for (const ConstDecl& c : prog.consts) {
+        print_indent(1);
+        std::cout << "Consts " << c.name << "<" << format_type(c.type) << ">\n";
+        for (const auto& [k, v] : c.values) {
+            print_indent(2);
+            std::cout << k << " =\n";
+            print_expr(v, 3);
+        }
+    }
+
     for (const StructDecl& s : prog.structs) {
         print_indent(1);
         std::cout << "Struct " << s.name << "\n";

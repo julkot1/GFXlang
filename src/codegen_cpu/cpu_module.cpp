@@ -40,11 +40,55 @@ static void emit_enums(CpuCodegen& cg, const std::vector<LoadedModule>& modules)
     }
 }
 
+static bool type_contains_struct(llvm::Type* ty, llvm::StructType* target) {
+    if (ty == target) return true;
+    if (auto* arr = llvm::dyn_cast<llvm::ArrayType>(ty)) {
+        return type_contains_struct(arr->getElementType(), target);
+    }
+    if (auto* st = llvm::dyn_cast<llvm::StructType>(ty)) {
+        if (st->isOpaque()) return false;
+        for (llvm::Type* elem : st->elements()) {
+            if (type_contains_struct(elem, target)) return true;
+        }
+    }
+    return false;
+}
+
+static void declare_consts(CpuCodegen& cg, const std::vector<LoadedModule>& modules) {
+    for (const LoadedModule& m : modules) {
+        for (const ConstDecl& c : m.ast.consts) {
+            if (cg.consts.count(c.name)) {
+                add_error(cg, c.line, "redefinition of consts '" + c.name + "'");
+                continue;
+            }
+            if (cg.enums.count(c.name)) {
+                add_error(cg, c.line, "consts '" + c.name + "' conflicts with enum of the same name");
+                continue;
+            }
+            for (size_t i = 0; i < c.values.size(); i++) {
+                for (size_t j = 0; j < i; j++) {
+                    if (c.values[i].first == c.values[j].first) {
+                        add_error(cg, c.line, "duplicate constant '" + c.values[i].first + "' in consts '" + c.name + "'");
+                    }
+                }
+            }
+            llvm::StructType* st = llvm::StructType::create(cg.ctx, "consts." + c.name);
+            cg.consts[c.name] = st;
+            cg.const_decls[c.name] = &c;
+            cg.const_by_type[st] = &c;
+        }
+    }
+}
+
 static void emit_structs(CpuCodegen& cg, const std::vector<LoadedModule>& modules) {
     for (const LoadedModule& m : modules) {
         for (const StructDecl& st : m.ast.structs) {
             if (cg.enums.count(st.name)) {
                 add_error(cg, st.line, "struct '" + st.name + "' conflicts with enum of the same name");
+                continue;
+            }
+            if (cg.consts.count(st.name)) {
+                add_error(cg, st.line, "struct '" + st.name + "' conflicts with consts of the same name");
                 continue;
             }
             cg.structs[st.name] = llvm::StructType::create(cg.ctx, st.name);
@@ -54,15 +98,86 @@ static void emit_structs(CpuCodegen& cg, const std::vector<LoadedModule>& module
 
     for (const LoadedModule& m : modules) {
         for (const StructDecl& st : m.ast.structs) {
+            auto sit = cg.structs.find(st.name);
+            if (sit == cg.structs.end() || cg.struct_decls[st.name] != &st) continue;
             std::vector<llvm::Type*> field_types;
             for (const Field& f : st.fields) {
                 llvm::Type* ft = lower_type(cg, f.type, f.line);
                 if (!ft) return;
                 field_types.push_back(ft);
             }
-            cg.structs[st.name]->setBody(field_types, false);
+            sit->second->setBody(field_types, false);
         }
     }
+}
+
+static void define_consts(CpuCodegen& cg, const std::vector<LoadedModule>& modules) {
+    llvm::Type* i32_ty = llvm::Type::getInt32Ty(cg.ctx);
+    for (const LoadedModule& m : modules) {
+        for (const ConstDecl& c : m.ast.consts) {
+            auto cit = cg.consts.find(c.name);
+            if (cit == cg.consts.end() || cg.const_decls[c.name] != &c) continue;
+            llvm::Type* val_ty = lower_type(cg, c.type, c.line);
+            if (!val_ty) continue;
+            if (val_ty->isVoidTy()) {
+                add_error(cg, c.line, "consts '" + c.name + "' cannot have type 'void'");
+                continue;
+            }
+            if (get_ref_elem_type(cg, val_ty)) {
+                add_error(cg, c.line, "consts '" + c.name + "' cannot have type Ref<T>");
+                continue;
+            }
+            if (type_contains_struct(val_ty, cit->second)) {
+                add_error(cg, c.line, "recursive value type in consts '" + c.name + "'");
+                continue;
+            }
+            cit->second->setBody({i32_ty, val_ty}, false);
+        }
+    }
+}
+
+static void validate_consts(CpuCodegen& cg, const std::vector<LoadedModule>& modules) {
+    auto* void_fn_ty = llvm::FunctionType::get(llvm::Type::getVoidTy(cg.ctx), false);
+    llvm::Function* tmp_fn = llvm::Function::Create(
+        void_fn_ty, llvm::Function::PrivateLinkage, "__gfxlang_const_check", cg.mod);
+    llvm::BasicBlock* tmp_bb = llvm::BasicBlock::Create(cg.ctx, "entry", tmp_fn);
+    cg.builder.SetInsertPoint(tmp_bb);
+    cg.locals.clear();
+
+    llvm::Type* i32_ty = llvm::Type::getInt32Ty(cg.ctx);
+    for (const LoadedModule& m : modules) {
+        cg.current_mod = &m;
+        for (const ConstDecl& c : m.ast.consts) {
+            auto cit = cg.consts.find(c.name);
+            if (cit == cg.consts.end() || cg.const_decls[c.name] != &c || cit->second->isOpaque()) continue;
+            llvm::StructType* st = cit->second;
+            llvm::Type* val_ty = st->getElementType(1);
+
+            std::vector<llvm::Constant*>& cached = cg.const_values[c.name];
+            cached.resize(c.values.size(), nullptr);
+
+            for (size_t i = 0; i < c.values.size(); i++) {
+                const auto& [vname, vexpr] = c.values[i];
+                std::string key = c.name + "::" + vname;
+                cg.evaluating_consts.insert(key);
+                llvm::Value* val = emit_expr_for_type(cg, vexpr, val_ty);
+                cg.evaluating_consts.erase(key);
+                if (!val) continue;
+                if (val->getType() != val_ty) {
+                    add_error(cg, vexpr.line,
+                              "type mismatch for constant '" + vname + "' in consts '" + c.name + "'");
+                    continue;
+                }
+                if (auto* cv = llvm::dyn_cast<llvm::Constant>(val)) {
+                    llvm::Constant* tag = llvm::ConstantInt::get(i32_ty, static_cast<uint64_t>(i));
+                    cached[i] = llvm::ConstantStruct::get(st, {tag, cv});
+                }
+            }
+        }
+    }
+
+    cg.builder.ClearInsertionPoint();
+    tmp_fn->eraseFromParent();
 }
 
 static void emit_globals(CpuCodegen& cg, const std::vector<LoadedModule>& modules) {
@@ -115,6 +230,8 @@ static void emit_functions(CpuCodegen& cg, const std::vector<LoadedModule>& modu
             cg.mod_functions[m.id][fn.name] = llvm_fn;
         }
     }
+
+    validate_consts(cg, modules);
 
     for (const LoadedModule& m : modules) {
         if (m.is_std) continue;
@@ -212,11 +329,14 @@ bool codegen_cpu(const std::vector<LoadedModule>& modules,
 
     declare_arena_runtime(cg);
     declare_pool_runtime(cg);
+    declare_print_runtime(cg);
     if (!cg.no_gfx) {
         declare_gfx_runtime(cg);
     }
     emit_enums(cg, modules);
+    declare_consts(cg, modules);
     emit_structs(cg, modules);
+    define_consts(cg, modules);
     emit_globals(cg, modules);
     emit_functions(cg, modules);
 

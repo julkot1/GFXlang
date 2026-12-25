@@ -22,6 +22,13 @@ void declare_gfx_runtime(CpuCodegen& cg) {
     cg.rt_draw = llvm::Function::Create(
         llvm::FunctionType::get(void_ty, {ptr_ty, i32_ty}, false),
         llvm::Function::ExternalLinkage, DRAW_FUNC_NAME, cg.mod);
+}
+
+void declare_print_runtime(CpuCodegen& cg) {
+    llvm::Type* void_ty = llvm::Type::getVoidTy(cg.ctx);
+    llvm::Type* i32_ty  = llvm::Type::getInt32Ty(cg.ctx);
+    llvm::Type* f32_ty  = llvm::Type::getFloatTy(cg.ctx);
+    llvm::Type* ptr_ty  = llvm::PointerType::getUnqual(cg.ctx);
 
     cg.rt_print_i32 = llvm::Function::Create(
         llvm::FunctionType::get(void_ty, {i32_ty}, false),
@@ -114,7 +121,7 @@ void declare_pool_runtime(CpuCodegen& cg) {
 static llvm::Value* emit_vec_ctor(CpuCodegen& cg, const Expr& e, unsigned dim) {
     std::vector<llvm::Value*> comps;
     for (const Expr& arg : e.args) {
-        llvm::Value* v = deref_if_ref(cg, emit_expr(cg, arg));
+        llvm::Value* v = eval_rvalue(cg, emit_expr(cg, arg));
         if (!v) return nullptr;
         if (v->getType()->isFloatTy()) {
             comps.push_back(v);
@@ -151,9 +158,9 @@ static llvm::Value* emit_window_call(CpuCodegen& cg, const Expr& e) {
         add_error(cg, e.line, "window() expects 3 arguments");
         return nullptr;
     }
-    llvm::Value* w = deref_if_ref(cg, emit_expr(cg, e.args[0]));
-    llvm::Value* h = deref_if_ref(cg, emit_expr(cg, e.args[1]));
-    llvm::Value* title = deref_if_ref(cg, emit_expr(cg, e.args[2]));
+    llvm::Value* w = eval_rvalue(cg, emit_expr(cg, e.args[0]));
+    llvm::Value* h = eval_rvalue(cg, emit_expr(cg, e.args[1]));
+    llvm::Value* title = eval_rvalue(cg, emit_expr(cg, e.args[2]));
     if (!w || !h || !title) return nullptr;
     return cg.builder.CreateCall(cg.rt_window, {w, h, title});
 }
@@ -163,7 +170,7 @@ static llvm::Value* emit_clear_call(CpuCodegen& cg, const Expr& e) {
         add_error(cg, e.line, "clear() expects 1 vec4 argument");
         return nullptr;
     }
-    llvm::Value* col = deref_if_ref(cg, emit_expr(cg, e.args[0]));
+    llvm::Value* col = eval_rvalue(cg, emit_expr(cg, e.args[0]));
     if (!col) return nullptr;
     llvm::Value* r = cg.builder.CreateExtractValue(col, {0});
     llvm::Value* g = cg.builder.CreateExtractValue(col, {1});
@@ -177,7 +184,7 @@ static llvm::Value* emit_print_call(CpuCodegen& cg, const Expr& e) {
         add_error(cg, e.line, "print() expects 1 argument");
         return nullptr;
     }
-    llvm::Value* v = deref_if_ref(cg, emit_expr(cg, e.args[0]));
+    llvm::Value* v = eval_rvalue(cg, emit_expr(cg, e.args[0]));
     if (!v) return nullptr;
 
     llvm::Type* ty = v->getType();
@@ -244,7 +251,7 @@ static llvm::Value* emit_buffer_from(CpuCodegen& cg, const Expr& e) {
 
         llvm::Value* zero = llvm::ConstantInt::get(i32_ty, 0);
         for (uint64_t i = 0; i < count; i++) {
-            llvm::Value* elem_val = deref_if_ref(cg, emit_expr(cg, arr_expr.args[i]));
+            llvm::Value* elem_val = eval_rvalue(cg, emit_expr(cg, arr_expr.args[i]));
             if (!elem_val) return nullptr;
             llvm::Value* idx = llvm::ConstantInt::get(i32_ty, i);
             llvm::Value* slot = cg.builder.CreateInBoundsGEP(arr_ty, buf_ptr, {zero, idx});
@@ -290,7 +297,7 @@ static llvm::Value* emit_arena_alloc_array(CpuCodegen& cg, llvm::Value* arena_pt
     llvm::Type* elem_ty = lower_type(cg, e.type_args[0], e.line);
     if (!elem_ty) return nullptr;
 
-    llvm::Value* count_val = deref_if_ref(cg, emit_expr(cg, e.args[0]));
+    llvm::Value* count_val = eval_rvalue(cg, emit_expr(cg, e.args[0]));
     if (!count_val) return nullptr;
     if (!count_val->getType()->isIntegerTy(32)) {
         add_error(cg, e.args[0].line, "alloc<T>(count) expects an int count");
@@ -359,7 +366,7 @@ static llvm::Value* emit_arena_new(CpuCodegen& cg, const Expr& e) {
     llvm::Type* i64_ty = llvm::Type::getInt64Ty(cg.ctx);
     llvm::Value* cap_val = llvm::ConstantInt::get(i64_ty, 0);
     if (e.args.size() == 1) {
-        llvm::Value* arg = deref_if_ref(cg, emit_expr(cg, e.args[0]));
+        llvm::Value* arg = eval_rvalue(cg, emit_expr(cg, e.args[0]));
         if (!arg) return nullptr;
         if (!arg->getType()->isIntegerTy()) {
             add_error(cg, e.args[0].line, "Arena::new(initial_bytes) expects an int");
@@ -449,7 +456,7 @@ static llvm::Value* emit_pool_new(CpuCodegen& cg, const Expr& e) {
 
     llvm::Value* cap_val = llvm::ConstantInt::get(i32_ty, 0);
     if (cap_arg_idx < e.args.size()) {
-        llvm::Value* arg = deref_if_ref(cg, emit_expr(cg, e.args[cap_arg_idx]));
+        llvm::Value* arg = eval_rvalue(cg, emit_expr(cg, e.args[cap_arg_idx]));
         if (!arg) return nullptr;
         if (!arg->getType()->isIntegerTy(32)) {
             add_error(cg, e.args[cap_arg_idx].line, "Pool<T>::new(initial_cap) expects an int capacity");

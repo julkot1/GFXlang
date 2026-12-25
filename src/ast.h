@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <utility>
 #include <vector>
 #include "types.h"
 
@@ -73,6 +74,13 @@ struct EnumDecl {
     int line = 0;
 };
 
+
+struct ConstDecl {
+    std::string name;
+    std::vector<std::pair<std::string, Expr>> values;
+    Type type;
+    int line = 0;
+};
 
 enum class StmtKind {
     Return,
@@ -147,6 +155,7 @@ struct Program {
     std::vector<GlobalDecl> globals;
     std::vector<FnDecl> functions;
     std::vector<EnumDecl> enums;
+    std::vector<ConstDecl> consts;
 };
 
 void print_ast(const Program& prog);

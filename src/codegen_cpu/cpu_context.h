@@ -11,6 +11,7 @@
 
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 struct VarSlot {
@@ -47,6 +48,11 @@ struct CpuCodegen {
     std::unordered_map<std::string, llvm::StructType*> enums;
     std::unordered_map<std::string, const EnumDecl*> enum_decls;
     std::unordered_map<llvm::StructType*, const EnumDecl*> enum_by_type;
+    std::unordered_map<std::string, llvm::StructType*> consts;
+    std::unordered_map<std::string, const ConstDecl*> const_decls;
+    std::unordered_map<llvm::StructType*, const ConstDecl*> const_by_type;
+    std::unordered_map<std::string, std::vector<llvm::Constant*>> const_values;
+    std::unordered_set<std::string> evaluating_consts;
     std::unordered_map<std::string, std::unordered_map<std::string, VarSlot>> mod_globals;
     std::unordered_map<std::string, VarSlot> locals;
     std::unordered_map<std::string, std::unordered_map<std::string, llvm::Function*>> mod_functions;
@@ -108,6 +114,7 @@ llvm::Type*       get_handle_elem_type(const CpuCodegen& cg, llvm::Type* ty);
 llvm::StructType* get_ref_type_for(CpuCodegen& cg, llvm::Type* elem_ty);
 llvm::Type*       get_ref_elem_type(const CpuCodegen& cg, llvm::Type* ty);
 const EnumDecl*   get_enum_decl(const CpuCodegen& cg, llvm::Type* ty);
+const ConstDecl*  get_const_decl(const CpuCodegen& cg, llvm::Type* ty);
 
 llvm::Value* pack_arena(CpuCodegen& cg, llvm::Value* raw_ptr);
 llvm::Value* unpack_arena(CpuCodegen& cg, llvm::Value* arena_val);
@@ -120,14 +127,20 @@ llvm::Value* pack_ref(CpuCodegen& cg, llvm::StructType* ref_ty, llvm::Value* raw
 llvm::Value* unpack_ref(CpuCodegen& cg, llvm::Value* ref_val);
 llvm::Value* pack_enum(CpuCodegen& cg, llvm::StructType* enum_ty, llvm::Value* tag_i32);
 llvm::Value* unpack_enum(CpuCodegen& cg, llvm::Value* enum_val);
+llvm::Value* pack_const(CpuCodegen& cg, llvm::StructType* const_ty, llvm::Value* tag_i32, llvm::Value* val);
+llvm::Value* unpack_const_tag(CpuCodegen& cg, llvm::Value* const_val);
+llvm::Value* unpack_const_val(CpuCodegen& cg, llvm::Value* const_val);
 
 llvm::Value* deref_if_ref(CpuCodegen& cg, llvm::Value* val);
+llvm::Value* unwrap_const(CpuCodegen& cg, llvm::Value* val);
+llvm::Value* eval_rvalue(CpuCodegen& cg, llvm::Value* val);
 llvm::Value* coerce_to_type(CpuCodegen& cg, llvm::Value* val, llvm::Type* dst_ty, const Expr* src_expr);
 llvm::Type*  get_pool_type(CpuCodegen& cg, const Type& t, int line);
 llvm::Type*  lower_type(CpuCodegen& cg, const Type& t, int line);
 
 // --- Runtime & Builtins (cpu_builtins.cpp) ---
 void declare_gfx_runtime(CpuCodegen& cg);
+void declare_print_runtime(CpuCodegen& cg);
 void declare_arena_runtime(CpuCodegen& cg);
 void declare_pool_runtime(CpuCodegen& cg);
 bool try_emit_builtin_call(CpuCodegen& cg, const Expr& e, llvm::Value*& out);
