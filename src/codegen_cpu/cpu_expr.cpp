@@ -106,15 +106,24 @@ LValue emit_lvalue(CpuCodegen& cg, const Expr& e, bool report_errors) {
                 return unwrap_ref_lvalue(cg, {elem_ptr, elem_ty, false});
             }
             if (auto* arr_ty = llvm::dyn_cast<llvm::ArrayType>(base_lv.type)) {
+                if (!idx->getType()->isIntegerTy(32)) {
+                    return fail(e.args[1].line, "array index must be int");
+                }
                 llvm::Value* zero = llvm::ConstantInt::get(llvm::Type::getInt32Ty(cg.ctx), 0);
                 llvm::Value* elem_ptr = cg.builder.CreateInBoundsGEP(arr_ty, base_lv.ptr, {zero, idx}, "elem.ptr");
                 return unwrap_ref_lvalue(cg, {elem_ptr, arr_ty->getElementType(), base_lv.from_local_stack});
+            }
+            if (is_string_type(cg, base_lv.type)) {
+                return fail(e.line, "cannot assign or take reference to string index; strings are immutable (use Array<u8> for mutable bytes)");
             }
             return fail(e.line, "cannot index non-array/non-pool expression");
         }
 
         llvm::Value* base_val = eval_rvalue(cg, emit_expr(cg, e.args[0]));
         if (!base_val) return {};
+        if (is_string_type(cg, base_val->getType())) {
+            return fail(e.line, "cannot assign or take reference to string index; strings are immutable (use Array<u8> for mutable bytes)");
+        }
         if (llvm::Type* elem_ty = get_dyn_array_elem_type(cg, base_val->getType())) {
             llvm::Value* data_ptr = cg.builder.CreateExtractValue(base_val, {0}, "arr.ptr");
             llvm::Value* elem_ptr = cg.builder.CreateInBoundsGEP(elem_ty, data_ptr, {idx}, "elem.ptr");
@@ -419,7 +428,23 @@ static llvm::Value* emit_index(CpuCodegen& cg, const Expr& e) {
     llvm::Value* base = eval_rvalue(cg, emit_expr(cg, e.args[0]));
     if (!base) return nullptr;
 
+    if (is_string_type(cg, base->getType())) {
+        if (!idx->getType()->isIntegerTy(32)) {
+            add_error(cg, e.args[1].line, "string index must be int");
+            return nullptr;
+        }
+        llvm::Value* data_ptr = unpack_string_ptr(cg, base);
+        llvm::Value* len_val = unpack_string_len(cg, base);
+        cg.builder.CreateCall(cg.rt_index_check, {idx, len_val});
+        llvm::Type* i8_ty = llvm::Type::getInt8Ty(cg.ctx);
+        llvm::Value* byte_ptr = cg.builder.CreateGEP(i8_ty, data_ptr, {idx}, "str.byte.ptr");
+        return cg.builder.CreateLoad(i8_ty, byte_ptr, "str.byte");
+    }
     if (llvm::Type* elem_ty = get_dyn_array_elem_type(cg, base->getType())) {
+        if (!idx->getType()->isIntegerTy(32)) {
+            add_error(cg, e.args[1].line, "array index must be int");
+            return nullptr;
+        }
         llvm::Value* data_ptr = cg.builder.CreateExtractValue(base, {0}, "arr.ptr");
         llvm::Value* ptr = cg.builder.CreateInBoundsGEP(elem_ty, data_ptr, {idx});
         return cg.builder.CreateLoad(elem_ty, ptr, "elem");
@@ -439,7 +464,11 @@ static llvm::Value* emit_index(CpuCodegen& cg, const Expr& e) {
 
     auto* arr_ty = llvm::dyn_cast<llvm::ArrayType>(base->getType());
     if (!arr_ty) {
-        add_error(cg, e.line, "cannot index non-array expression");
+        add_error(cg, e.line, "cannot index non-array/non-string expression");
+        return nullptr;
+    }
+    if (!idx->getType()->isIntegerTy(32)) {
+        add_error(cg, e.args[1].line, "array index must be int");
         return nullptr;
     }
     llvm::Value* zero = llvm::ConstantInt::get(llvm::Type::getInt32Ty(cg.ctx), 0);
@@ -449,11 +478,93 @@ static llvm::Value* emit_index(CpuCodegen& cg, const Expr& e) {
     return cg.builder.CreateLoad(arr_ty->getElementType(), ptr, "elem");
 }
 
+static llvm::Value* emit_slice(CpuCodegen& cg, const Expr& e) {
+    llvm::Type* i8_ty = llvm::Type::getInt8Ty(cg.ctx);
+    llvm::Type* i32_ty = llvm::Type::getInt32Ty(cg.ctx);
+    llvm::Value* zero32 = llvm::ConstantInt::get(i32_ty, 0);
+
+    llvm::Value* data_ptr = nullptr;
+    llvm::Value* base_len = nullptr;
+    llvm::Type* elem_ty = nullptr;
+    llvm::StructType* result_ty = nullptr;
+
+    if (can_attempt_lvalue(e.args[0]) && !(e.args[0].kind == ExprKind::Ident && e.args[0].text == FRAME_ARENA_NAME)) {
+        size_t err_before = cg.errors->size();
+        LValue lv = emit_lvalue(cg, e.args[0], false);
+        if (lv.ptr) {
+            lv = unwrap_ref_lvalue(cg, lv);
+            if (auto* arr_ty = llvm::dyn_cast<llvm::ArrayType>(lv.type)) {
+                data_ptr = cg.builder.CreateInBoundsGEP(arr_ty, lv.ptr, {zero32, zero32}, "slice.base");
+                base_len = llvm::ConstantInt::get(i32_ty, arr_ty->getNumElements());
+                elem_ty = arr_ty->getElementType();
+                result_ty = get_dyn_array_type(cg, elem_ty);
+            }
+        }
+        cg.errors->resize(err_before);
+    }
+
+    if (!result_ty) {
+        llvm::Value* base = eval_rvalue(cg, emit_expr(cg, e.args[0]));
+        if (!base) return nullptr;
+
+        if (is_string_type(cg, base->getType())) {
+            data_ptr = unpack_string_ptr(cg, base);
+            base_len = unpack_string_len(cg, base);
+            elem_ty = i8_ty;
+            result_ty = get_string_type(cg);
+        } else if (llvm::Type* dyn_elem = get_dyn_array_elem_type(cg, base->getType())) {
+            data_ptr = cg.builder.CreateExtractValue(base, {0}, "arr.ptr");
+            base_len = cg.builder.CreateExtractValue(base, {1}, "arr.len");
+            elem_ty = dyn_elem;
+            result_ty = llvm::cast<llvm::StructType>(base->getType());
+        } else if (auto* arr_ty = llvm::dyn_cast<llvm::ArrayType>(base->getType())) {
+            llvm::Value* tmp = create_entry_alloca(cg, arr_ty, "slice.arr");
+            cg.builder.CreateStore(base, tmp);
+            data_ptr = cg.builder.CreateInBoundsGEP(arr_ty, tmp, {zero32, zero32}, "slice.base");
+            base_len = llvm::ConstantInt::get(i32_ty, arr_ty->getNumElements());
+            elem_ty = arr_ty->getElementType();
+            result_ty = get_dyn_array_type(cg, elem_ty);
+        } else {
+            add_error(cg, e.line, "cannot slice non-string/non-array expression");
+            return nullptr;
+        }
+    }
+
+    llvm::Value* start_val = zero32;
+    if (e.has_slice_start) {
+        start_val = eval_rvalue(cg, emit_expr(cg, e.args[1]));
+        if (!start_val) return nullptr;
+        if (!start_val->getType()->isIntegerTy(32)) {
+            add_error(cg, e.args[1].line, "slice start index must be int");
+            return nullptr;
+        }
+    }
+
+    llvm::Value* end_val = base_len;
+    if (e.has_slice_end) {
+        size_t end_arg_idx = e.has_slice_start ? 2 : 1;
+        end_val = eval_rvalue(cg, emit_expr(cg, e.args[end_arg_idx]));
+        if (!end_val) return nullptr;
+        if (!end_val->getType()->isIntegerTy(32)) {
+            add_error(cg, e.args[end_arg_idx].line, "slice end index must be int");
+            return nullptr;
+        }
+    }
+
+    cg.builder.CreateCall(cg.rt_slice_check, {start_val, end_val, base_len});
+    llvm::Value* sub_ptr = cg.builder.CreateGEP(elem_ty, data_ptr, {start_val}, "slice.ptr");
+    llvm::Value* sub_len = cg.builder.CreateSub(end_val, start_val, "slice.len");
+
+    llvm::Value* out = llvm::PoisonValue::get(result_ty);
+    out = cg.builder.CreateInsertValue(out, sub_ptr, {0});
+    return cg.builder.CreateInsertValue(out, sub_len, {1}, "slice");
+}
+
 static llvm::Value* emit_unary_minus(CpuCodegen& cg, const Expr& e) {
     llvm::Value* v = eval_rvalue(cg, emit_expr(cg, e.args[0]));
     if (!v) return nullptr;
-    if (v->getType()->isFloatTy())   return cg.builder.CreateFNeg(v);
-    if (v->getType()->isIntegerTy()) return cg.builder.CreateNeg(v);
+    if (v->getType()->isFloatTy())      return cg.builder.CreateFNeg(v);
+    if (v->getType()->isIntegerTy(32))  return cg.builder.CreateNeg(v);
     add_error(cg, e.line, "unary '-' only supported on int/float");
     return nullptr;
 }
@@ -487,25 +598,43 @@ static llvm::Value* emit_binary(CpuCodegen& cg, const Expr& e) {
     lhs = unwrap_const(cg, lhs);
     rhs = unwrap_const(cg, rhs);
 
+    if (lhs->getType()->isIntegerTy(8) && rhs->getType()->isIntegerTy(32) &&
+        e.args[1].kind == ExprKind::IntLit) {
+        rhs = coerce_to_type(cg, rhs, lhs->getType(), &e.args[1]);
+    } else if (rhs->getType()->isIntegerTy(8) && lhs->getType()->isIntegerTy(32) &&
+               e.args[0].kind == ExprKind::IntLit) {
+        lhs = coerce_to_type(cg, lhs, rhs->getType(), &e.args[0]);
+    }
+
+    bool same_ty = (lhs->getType() == rhs->getType());
+    bool is_u8 = same_ty && lhs->getType()->isIntegerTy(8);
+    bool is_i32 = same_ty && lhs->getType()->isIntegerTy(32);
+    bool is_f32 = same_ty && lhs->getType()->isFloatTy();
+    bool is_str = same_ty && is_string_type(cg, lhs->getType());
+    llvm::Type* i32_ty = llvm::Type::getInt32Ty(cg.ctx);
+    llvm::Value* zero32 = llvm::ConstantInt::get(i32_ty, 0);
+
     switch (e.op) {
         case BinOp::Add:
-            if (lhs->getType()->isFloatTy())   return cg.builder.CreateFAdd(lhs, rhs);
-            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateAdd(lhs, rhs);
+            if (is_f32) return cg.builder.CreateFAdd(lhs, rhs);
+            if (is_i32 || is_u8) return cg.builder.CreateAdd(lhs, rhs);
             break;
         case BinOp::Sub:
-            if (lhs->getType()->isFloatTy())   return cg.builder.CreateFSub(lhs, rhs);
-            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateSub(lhs, rhs);
+            if (is_f32) return cg.builder.CreateFSub(lhs, rhs);
+            if (is_i32 || is_u8) return cg.builder.CreateSub(lhs, rhs);
             break;
         case BinOp::Mul:
-            if (lhs->getType()->isFloatTy())   return cg.builder.CreateFMul(lhs, rhs);
-            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateMul(lhs, rhs);
+            if (is_f32) return cg.builder.CreateFMul(lhs, rhs);
+            if (is_i32 || is_u8) return cg.builder.CreateMul(lhs, rhs);
             break;
         case BinOp::Div:
-            if (lhs->getType()->isFloatTy())   return cg.builder.CreateFDiv(lhs, rhs);
-            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateSDiv(lhs, rhs);
+            if (is_f32) return cg.builder.CreateFDiv(lhs, rhs);
+            if (is_i32) return cg.builder.CreateSDiv(lhs, rhs);
+            if (is_u8)  return cg.builder.CreateUDiv(lhs, rhs);
             break;
         case BinOp::Mod:
-            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateSRem(lhs, rhs);
+            if (is_i32) return cg.builder.CreateSRem(lhs, rhs);
+            if (is_u8)  return cg.builder.CreateURem(lhs, rhs);
             break;
         case BinOp::Eq: {
             if (lhs->getType() == get_null_type(cg) && rhs->getType() == get_null_type(cg)) {
@@ -513,19 +642,25 @@ static llvm::Value* emit_binary(CpuCodegen& cg, const Expr& e) {
             }
             if (lhs->getType() == get_null_type(cg)) lhs = coerce_to_type(cg, lhs, rhs->getType(), &e.args[0]);
             if (rhs->getType() == get_null_type(cg)) rhs = coerce_to_type(cg, rhs, lhs->getType(), &e.args[1]);
+            if (lhs->getType() != rhs->getType()) break;
             if (lhs->getType()->isFloatTy())   return cg.builder.CreateFCmpOEQ(lhs, rhs);
             if (lhs->getType()->isIntegerTy()) return cg.builder.CreateICmpEQ(lhs, rhs);
-            if (lhs->getType()->isPointerTy() && rhs->getType()->isPointerTy()) {
-                return cg.builder.CreateICmpEQ(lhs, rhs);
+            if (lhs->getType()->isPointerTy()) return cg.builder.CreateICmpEQ(lhs, rhs);
+            if (is_str) {
+                llvm::Value* eq = cg.builder.CreateCall(cg.rt_str_eq, {
+                    unpack_string_ptr(cg, lhs), unpack_string_len(cg, lhs),
+                    unpack_string_ptr(cg, rhs), unpack_string_len(cg, rhs),
+                }, "str.eq.i32");
+                return cg.builder.CreateICmpNE(eq, zero32, "str.eq");
             }
-            if (get_handle_elem_type(cg, lhs->getType()) && lhs->getType() == rhs->getType()) {
+            if (get_handle_elem_type(cg, lhs->getType())) {
                 llvm::Value* eq_idx = cg.builder.CreateICmpEQ(
                     unpack_handle_index(cg, lhs), unpack_handle_index(cg, rhs));
                 llvm::Value* eq_gen = cg.builder.CreateICmpEQ(
                     unpack_handle_gen(cg, lhs), unpack_handle_gen(cg, rhs));
                 return cg.builder.CreateAnd(eq_idx, eq_gen, "handle.eq");
             }
-            if (get_enum_decl(cg, lhs->getType()) && lhs->getType() == rhs->getType()) {
+            if (get_enum_decl(cg, lhs->getType())) {
                 return cg.builder.CreateICmpEQ(unpack_enum(cg, lhs), unpack_enum(cg, rhs), "enum.eq");
             }
             break;
@@ -536,44 +671,82 @@ static llvm::Value* emit_binary(CpuCodegen& cg, const Expr& e) {
             }
             if (lhs->getType() == get_null_type(cg)) lhs = coerce_to_type(cg, lhs, rhs->getType(), &e.args[0]);
             if (rhs->getType() == get_null_type(cg)) rhs = coerce_to_type(cg, rhs, lhs->getType(), &e.args[1]);
+            if (lhs->getType() != rhs->getType()) break;
             if (lhs->getType()->isFloatTy())   return cg.builder.CreateFCmpONE(lhs, rhs);
             if (lhs->getType()->isIntegerTy()) return cg.builder.CreateICmpNE(lhs, rhs);
-            if (lhs->getType()->isPointerTy() && rhs->getType()->isPointerTy()) {
-                return cg.builder.CreateICmpNE(lhs, rhs);
+            if (lhs->getType()->isPointerTy()) return cg.builder.CreateICmpNE(lhs, rhs);
+            if (is_str) {
+                llvm::Value* eq = cg.builder.CreateCall(cg.rt_str_eq, {
+                    unpack_string_ptr(cg, lhs), unpack_string_len(cg, lhs),
+                    unpack_string_ptr(cg, rhs), unpack_string_len(cg, rhs),
+                }, "str.eq.i32");
+                return cg.builder.CreateICmpEQ(eq, zero32, "str.ne");
             }
-            if (get_handle_elem_type(cg, lhs->getType()) && lhs->getType() == rhs->getType()) {
+            if (get_handle_elem_type(cg, lhs->getType())) {
                 llvm::Value* ne_idx = cg.builder.CreateICmpNE(
                     unpack_handle_index(cg, lhs), unpack_handle_index(cg, rhs));
                 llvm::Value* ne_gen = cg.builder.CreateICmpNE(
                     unpack_handle_gen(cg, lhs), unpack_handle_gen(cg, rhs));
                 return cg.builder.CreateOr(ne_idx, ne_gen, "handle.ne");
             }
-            if (get_enum_decl(cg, lhs->getType()) && lhs->getType() == rhs->getType()) {
+            if (get_enum_decl(cg, lhs->getType())) {
                 return cg.builder.CreateICmpNE(unpack_enum(cg, lhs), unpack_enum(cg, rhs), "enum.ne");
             }
             break;
         }
         case BinOp::Lt:
-            if (lhs->getType()->isFloatTy())   return cg.builder.CreateFCmpOLT(lhs, rhs);
-            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateICmpSLT(lhs, rhs);
+            if (is_f32) return cg.builder.CreateFCmpOLT(lhs, rhs);
+            if (is_i32) return cg.builder.CreateICmpSLT(lhs, rhs);
+            if (is_u8)  return cg.builder.CreateICmpULT(lhs, rhs);
+            if (is_str) {
+                llvm::Value* cmp = cg.builder.CreateCall(cg.rt_str_cmp, {
+                    unpack_string_ptr(cg, lhs), unpack_string_len(cg, lhs),
+                    unpack_string_ptr(cg, rhs), unpack_string_len(cg, rhs),
+                }, "str.cmp");
+                return cg.builder.CreateICmpSLT(cmp, zero32, "str.lt");
+            }
             break;
         case BinOp::LtEq:
-            if (lhs->getType()->isFloatTy())   return cg.builder.CreateFCmpOLE(lhs, rhs);
-            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateICmpSLE(lhs, rhs);
+            if (is_f32) return cg.builder.CreateFCmpOLE(lhs, rhs);
+            if (is_i32) return cg.builder.CreateICmpSLE(lhs, rhs);
+            if (is_u8)  return cg.builder.CreateICmpULE(lhs, rhs);
+            if (is_str) {
+                llvm::Value* cmp = cg.builder.CreateCall(cg.rt_str_cmp, {
+                    unpack_string_ptr(cg, lhs), unpack_string_len(cg, lhs),
+                    unpack_string_ptr(cg, rhs), unpack_string_len(cg, rhs),
+                }, "str.cmp");
+                return cg.builder.CreateICmpSLE(cmp, zero32, "str.le");
+            }
             break;
         case BinOp::Gt:
-            if (lhs->getType()->isFloatTy())   return cg.builder.CreateFCmpOGT(lhs, rhs);
-            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateICmpSGT(lhs, rhs);
+            if (is_f32) return cg.builder.CreateFCmpOGT(lhs, rhs);
+            if (is_i32) return cg.builder.CreateICmpSGT(lhs, rhs);
+            if (is_u8)  return cg.builder.CreateICmpUGT(lhs, rhs);
+            if (is_str) {
+                llvm::Value* cmp = cg.builder.CreateCall(cg.rt_str_cmp, {
+                    unpack_string_ptr(cg, lhs), unpack_string_len(cg, lhs),
+                    unpack_string_ptr(cg, rhs), unpack_string_len(cg, rhs),
+                }, "str.cmp");
+                return cg.builder.CreateICmpSGT(cmp, zero32, "str.gt");
+            }
             break;
         case BinOp::GtEq:
-            if (lhs->getType()->isFloatTy())   return cg.builder.CreateFCmpOGE(lhs, rhs);
-            if (lhs->getType()->isIntegerTy()) return cg.builder.CreateICmpSGE(lhs, rhs);
+            if (is_f32) return cg.builder.CreateFCmpOGE(lhs, rhs);
+            if (is_i32) return cg.builder.CreateICmpSGE(lhs, rhs);
+            if (is_u8)  return cg.builder.CreateICmpUGE(lhs, rhs);
+            if (is_str) {
+                llvm::Value* cmp = cg.builder.CreateCall(cg.rt_str_cmp, {
+                    unpack_string_ptr(cg, lhs), unpack_string_len(cg, lhs),
+                    unpack_string_ptr(cg, rhs), unpack_string_len(cg, rhs),
+                }, "str.cmp");
+                return cg.builder.CreateICmpSGE(cmp, zero32, "str.ge");
+            }
             break;
         case BinOp::And:
-            if (lhs->getType()->isIntegerTy(1)) return cg.builder.CreateAnd(lhs, rhs);
+            if (same_ty && lhs->getType()->isIntegerTy(1)) return cg.builder.CreateAnd(lhs, rhs);
             break;
         case BinOp::Or:
-            if (lhs->getType()->isIntegerTy(1)) return cg.builder.CreateOr(lhs, rhs);
+            if (same_ty && lhs->getType()->isIntegerTy(1)) return cg.builder.CreateOr(lhs, rhs);
             break;
     }
 
@@ -582,20 +755,64 @@ static llvm::Value* emit_binary(CpuCodegen& cg, const Expr& e) {
 }
 
 static llvm::Value* emit_cast(CpuCodegen& cg, const Expr& e) {
-    llvm::Value* v = eval_rvalue(cg, emit_expr(cg, e.args[0]));
     llvm::Type* dst = lower_type(cg, e.type, e.line);
-    if (!v || !dst) return nullptr;
+    if (!dst) return nullptr;
+
+    llvm::Type* i8_ty = llvm::Type::getInt8Ty(cg.ctx);
+    llvm::StructType* dyn_u8_ty = get_dyn_array_type(cg, i8_ty);
+
+    // Zero-copy Array<u8, N> / Array<u8> -> string cast (preserves variable storage pointer)
+    if (is_string_type(cg, dst)) {
+        llvm::Value* raw = emit_expr(cg, e.args[0]);
+        if (!raw) return nullptr;
+        llvm::Value* coerced = coerce_to_type(cg, raw, dyn_u8_ty, &e.args[0]);
+        if (coerced && coerced->getType() == dyn_u8_ty) {
+            return pack_string(
+                cg,
+                cg.builder.CreateExtractValue(coerced, {0}, "bytes.ptr"),
+                cg.builder.CreateExtractValue(coerced, {1}, "bytes.len"));
+        }
+        llvm::Value* v = eval_rvalue(cg, raw);
+        if (v->getType() == dst) return v;
+        if (v->getType() == get_null_type(cg)) {
+            return llvm::Constant::getNullValue(dst);
+        }
+        if (v->getType()->isPointerTy()) {
+            llvm::Value* len = cg.builder.CreateCall(cg.rt_cstr_len, {v}, "cstr.len");
+            return pack_string(cg, v, len);
+        }
+        add_error(cg, e.line, "cannot cast to 'string'");
+        return nullptr;
+    }
+
+    llvm::Value* v = eval_rvalue(cg, emit_expr(cg, e.args[0]));
+    if (!v) return nullptr;
 
     llvm::Type* src = v->getType();
     if (src == dst) return v;
 
+    if (is_string_type(cg, src)) {
+        if (dst->isPointerTy()) {
+            return unpack_string_ptr(cg, v);
+        }
+        if (dst == dyn_u8_ty) {
+            llvm::Value* out = llvm::PoisonValue::get(dyn_u8_ty);
+            out = cg.builder.CreateInsertValue(out, unpack_string_ptr(cg, v), {0});
+            return cg.builder.CreateInsertValue(out, unpack_string_len(cg, v), {1}, "str.bytes");
+        }
+        if (dst->isIntegerTy(1)) {
+            llvm::Value* len = unpack_string_len(cg, v);
+            return cg.builder.CreateICmpNE(len, llvm::ConstantInt::get(len->getType(), 0), "str.nonempty");
+        }
+    }
+
     if (get_enum_decl(cg, src)) {
         llvm::Value* tag = unpack_enum(cg, v);
         if (dst->isIntegerTy(1)) return cg.builder.CreateICmpNE(tag, llvm::ConstantInt::get(tag->getType(), 0));
-        if (dst->isIntegerTy())  return cg.builder.CreateIntCast(tag, dst, true);
+        if (dst->isIntegerTy())  return cg.builder.CreateIntCast(tag, dst, !dst->isIntegerTy(8));
     }
     if (get_enum_decl(cg, dst) && src->isIntegerTy()) {
-        llvm::Value* tag = cg.builder.CreateIntCast(v, llvm::Type::getInt32Ty(cg.ctx), true);
+        llvm::Value* tag = cg.builder.CreateIntCast(v, llvm::Type::getInt32Ty(cg.ctx), !src->isIntegerTy(8));
         return pack_enum(cg, llvm::cast<llvm::StructType>(dst), tag);
     }
 
@@ -609,17 +826,19 @@ static llvm::Value* emit_cast(CpuCodegen& cg, const Expr& e) {
         }
     }
 
-    if (src->isIntegerTy(1)) {
-        if (dst->isIntegerTy()) return cg.builder.CreateZExt(v, dst);
+    if (src->isIntegerTy(1) || src->isIntegerTy(8)) {
+        if (dst->isIntegerTy()) return cg.builder.CreateIntCast(v, dst, false);
         if (dst->isFloatTy())   return cg.builder.CreateUIToFP(v, dst);
     }
 
     if (src->isIntegerTy() && dst->isIntegerTy())             return cg.builder.CreateIntCast(v, dst, true);
     if (src->isIntegerTy() && dst->isFloatTy())               return cg.builder.CreateSIToFP(v, dst);
+    if (src->isFloatTy() && dst->isIntegerTy(8))              return cg.builder.CreateFPToUI(v, dst);
     if (src->isFloatTy() && dst->isIntegerTy())               return cg.builder.CreateFPToSI(v, dst);
     if (src->isFloatingPointTy() && dst->isFloatingPointTy()) return cg.builder.CreateFPCast(v, dst);
     if (src->isPointerTy() && dst->isIntegerTy())             return cg.builder.CreatePtrToInt(v, dst);
     if (src->isIntegerTy() && dst->isPointerTy())             return cg.builder.CreateIntToPtr(v, dst);
+    if (src == get_null_type(cg) && dst->isPointerTy())       return llvm::Constant::getNullValue(dst);
 
     add_error(cg, e.line, "cannot cast to '" + e.type.name + "'");
     return nullptr;
@@ -657,6 +876,9 @@ static llvm::Value* emit_len(CpuCodegen& cg, const Expr& e) {
     if (!v || !dst) return nullptr;
     llvm::Type* t = v->getType();
 
+    if (is_string_type(cg, t)) {
+        return unpack_string_len(cg, v);
+    }
     if (get_dyn_array_elem_type(cg, t)) {
         return cg.builder.CreateExtractValue(v, {1}, "arr.len");
     }
@@ -668,7 +890,7 @@ static llvm::Value* emit_len(CpuCodegen& cg, const Expr& e) {
         return llvm::ConstantInt::get(dst, t->getArrayNumElements());
     }
 
-    add_error(cg, e.line, "len() expects an Array or Pool");
+    add_error(cg, e.line, "len() expects a string, Array, or Pool");
     return nullptr;
 }
 
@@ -702,8 +924,13 @@ static llvm::Value* emit_array(CpuCodegen& cg, const Expr& e) {
 llvm::Value* emit_expr(CpuCodegen& cg, const Expr& e) {
     switch (e.kind) {
         case ExprKind::IntLit:      return llvm::ConstantInt::get(llvm::Type::getInt32Ty(cg.ctx), std::stoi(e.text));
+        case ExprKind::ByteLit:     return llvm::ConstantInt::get(llvm::Type::getInt8Ty(cg.ctx), static_cast<uint64_t>(std::stoul(e.text)));
         case ExprKind::FloatLit:    return llvm::ConstantFP::get(llvm::Type::getFloatTy(cg.ctx), std::stof(e.text));
-        case ExprKind::StringLit:   return cg.builder.CreateGlobalString(e.text);
+        case ExprKind::StringLit: {
+            llvm::Constant* ptr = cg.builder.CreateGlobalString(llvm::StringRef(e.text.data(), e.text.size()));
+            llvm::Constant* len = llvm::ConstantInt::get(llvm::Type::getInt32Ty(cg.ctx), static_cast<uint64_t>(e.text.size()));
+            return llvm::ConstantStruct::get(get_string_type(cg), {ptr, len});
+        }
         case ExprKind::NullLit:     return llvm::Constant::getNullValue(get_null_type(cg));
         case ExprKind::Ident:       return emit_ident(cg, e);
         case ExprKind::UnaryPlus:   return eval_rvalue(cg, emit_expr(cg, e.args[0]));
@@ -711,6 +938,7 @@ llvm::Value* emit_expr(CpuCodegen& cg, const Expr& e) {
         case ExprKind::UnaryNot:    return emit_not(cg, e);
         case ExprKind::FieldAccess: return emit_field_access(cg, e);
         case ExprKind::Index:       return emit_index(cg, e);
+        case ExprKind::Slice:       return emit_slice(cg, e);
         case ExprKind::Call:        return emit_call(cg, e);
         case ExprKind::StaticCall:  return emit_static_call(cg, e);
         case ExprKind::ScopedIdent: return emit_scoped_ident(cg, e);

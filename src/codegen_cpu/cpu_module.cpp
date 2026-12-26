@@ -212,11 +212,23 @@ static void emit_functions(CpuCodegen& cg, const std::vector<LoadedModule>& modu
             if (!ret_ty) continue;
 
             std::vector<llvm::Type*> param_types;
+            bool bad_extern_abi = false;
+            if (fn.is_extenrnal && is_string_type(cg, ret_ty)) {
+                add_error(cg, fn.line, "extern fn '" + fn.name +
+                          "' cannot return fat-slice 'string' in C ABI; use 'cstring'");
+                bad_extern_abi = true;
+            }
             for (const Field& p : fn.params) {
                 llvm::Type* pt = lower_type(cg, p.type, p.line);
                 if (!pt) return;
+                if (fn.is_extenrnal && is_string_type(cg, pt)) {
+                    add_error(cg, p.line, "extern fn '" + fn.name + "' parameter '" + p.name +
+                              "' cannot use fat-slice 'string' in C ABI; use 'cstring'");
+                    bad_extern_abi = true;
+                }
                 param_types.push_back(pt);
             }
+            if (bad_extern_abi) continue;
 
             std::string llvm_name = fn.is_extenrnal
                                         ? fn.name
@@ -330,6 +342,7 @@ bool codegen_cpu(const std::vector<LoadedModule>& modules,
     declare_arena_runtime(cg);
     declare_pool_runtime(cg);
     declare_print_runtime(cg);
+    declare_string_runtime(cg);
     if (!cg.no_gfx) {
         declare_gfx_runtime(cg);
     }

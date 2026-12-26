@@ -49,12 +49,12 @@ static bool link_executable(const std::string& obj_path, const std::string& out_
     std::vector<const char*> args = {
         "cc",
         obj_path.c_str(),
-        GFXC_RUNTIME_LIB,
     };
     if (link_std) {
         args.push_back(GFXC_STD_LIB);
         args.push_back("-Wl,-rpath," GFXC_STD_LIB_DIR);
     }
+    args.push_back(GFXC_RUNTIME_LIB);
     args.push_back("-lX11");
     args.push_back("-lepoxy");
     args.push_back("-o");

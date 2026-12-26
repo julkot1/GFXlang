@@ -1,8 +1,19 @@
-extern fn puts(s: string) -> int;
+extern fn puts(s: cstring) -> int;
 extern fn putchar(c: int) -> int;
 
-fn print_str(s: string) {
+fn print_cstr(s: cstring) {
     puts(s);
+}
+
+fn write_str(s: string) {
+    for (let i: int = 0; i < len(s); i = i + 1) {
+        putchar(cast<int>(s[i]));
+    }
+}
+
+fn print_str(s: string) {
+    write_str(s);
+    putchar(10);
 }
 
 fn print_int_rec(n: int) {

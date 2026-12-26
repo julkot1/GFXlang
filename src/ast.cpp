@@ -37,6 +37,9 @@ static void print_expr(const Expr& e, int indent) {
         case ExprKind::IntLit:
             std::cout << "Int(" << e.text << ")\n";
             break;
+        case ExprKind::ByteLit:
+            std::cout << "Byte(" << e.text << ")\n";
+            break;
         case ExprKind::FloatLit:
             std::cout << "Float(" << e.text << ")\n";
             break;
@@ -71,6 +74,14 @@ static void print_expr(const Expr& e, int indent) {
             break;
         case ExprKind::Index:
             std::cout << "Index\n";
+            for (const Expr& a : e.args) print_expr(a, indent + 1);
+            break;
+        case ExprKind::Slice:
+            std::cout << "Slice("
+                      << (e.has_slice_start ? "start" : "")
+                      << ".."
+                      << (e.has_slice_end ? "end" : "")
+                      << ")\n";
             for (const Expr& a : e.args) print_expr(a, indent + 1);
             break;
         case ExprKind::Call:
@@ -173,6 +184,16 @@ static void print_stmt(const Stmt& s, int indent) {
             if (s.has_expr) print_expr(s.expr, indent + 1);
             for (const Stmt& st : s.step_stmt) print_stmt(st, indent + 1);
             for (const Stmt& st : s.then_body) print_stmt(st, indent + 1);
+            break;
+        case StmtKind::Switch:
+            std::cout << "Switch\n";
+            if (s.has_expr) print_expr(s.expr, indent + 1);
+            for (const SwitchCase& sc : s.switch_cases) {
+                print_indent(indent + 1);
+                std::cout << "Case\n";
+                print_expr(sc.cond_value, indent + 2);
+                for (const Stmt& st : sc.body) print_stmt(st, indent + 2);
+            }
             break;
     }
 }

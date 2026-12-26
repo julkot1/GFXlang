@@ -7,18 +7,26 @@
 void __gfxlang_init(void);
 void __gfxlang_loop(float dt);
 
-void __gfxlang_window(int width, int height, const char* title);
+void __gfxlang_window(int width, int height, const char* title, int title_len);
 void __gfxlang_clear(float r, float g, float b, float a);
 int  __gfxlang_create_buffer(const void* data, size_t byte_size, int vertex_count);
 void __gfxlang_draw(const char* pipeline_name, int buffer_handle);
 
 void __gfxlang_print_i32(int v);
 void __gfxlang_print_f32(float v);
-void __gfxlang_print_str(const char* s);
+void __gfxlang_print_str(const char* s, int len);
+void __gfxlang_print_cstr(const char* s);
 void __gfxlang_print_vec(const float* v, int n);
+
+void  __gfxlang_index_check(int idx, int len);
+void  __gfxlang_slice_check(int start, int end, int len);
+int   __gfxlang_str_eq(const char* a, int a_len, const char* b, int b_len);
+int   __gfxlang_str_cmp(const char* a, int a_len, const char* b, int b_len);
+int   __gfxlang_cstr_len(const char* cs);
 
 void* __gfxlang_arena_new(size_t initial_cap);
 void* __gfxlang_arena_alloc(void* arena, size_t size, size_t align);
+void* __gfxlang_arena_copy(void* arena, const void* src, size_t size, size_t align);
 void  __gfxlang_arena_reset(void* arena);
 void  __gfxlang_arena_free(void* arena);
 void* __gfxlang_frame_arena(void);

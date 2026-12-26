@@ -7,6 +7,8 @@
 #include <epoxy/glx.h>
 
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 static Display*   g_dpy;
@@ -19,7 +21,7 @@ static uint64_t get_time_ns(void) {
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
 }
 
-void __gfxlang_window(int width, int height, const char* title) {
+void __gfxlang_window(int width, int height, const char* title, int title_len) {
     g_dpy = XOpenDisplay(NULL);
     int screen = DefaultScreen(g_dpy);
     int attribs[] = { GLX_RGBA, GLX_DEPTH_SIZE, 24, GLX_DOUBLEBUFFER, None };
@@ -32,7 +34,21 @@ void __gfxlang_window(int width, int height, const char* title) {
                           0, 0, (unsigned)width, (unsigned)height, 0,
                           vi->depth, InputOutput, vi->visual,
                           CWColormap, &swa);
-    XStoreName(g_dpy, g_win, title);
+
+    char stack_buf[256];
+    char* heap_buf = NULL;
+    const char* c_title = "";
+    if (title && title_len > 0) {
+        size_t n = (size_t)title_len;
+        char* dst = (n < sizeof(stack_buf)) ? stack_buf : (heap_buf = (char*)malloc(n + 1u));
+        if (dst) {
+            memcpy(dst, title, n);
+            dst[n] = '\0';
+            c_title = dst;
+        }
+    }
+    XStoreName(g_dpy, g_win, c_title);
+    free(heap_buf);
     XMapWindow(g_dpy, g_win);
 
     g_ctx = glXCreateContext(g_dpy, vi, NULL, GL_TRUE);

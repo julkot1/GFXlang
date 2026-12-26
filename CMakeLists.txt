@@ -74,6 +74,7 @@ add_library(gfx_runtime STATIC
     runtime/gfx_runtime.c
     runtime/gfx_arena.c
     runtime/gfx_pool.c
+    runtime/gfx_string.c
     runtime/opengl/opengl.c
     runtime/opengl/x11/x11.c
 )
@@ -100,7 +101,7 @@ target_compile_definitions(gfxc PRIVATE
 )
 
 # Precompile std/*.gfx modules into libgfx_std.so
-set(GFX_STD_MODULES io)
+set(GFX_STD_MODULES io str)
 set(GFX_STD_OBJS "")
 foreach(MOD ${GFX_STD_MODULES})
     set(STD_OBJ "${CMAKE_CURRENT_BINARY_DIR}/std_${MOD}.o")

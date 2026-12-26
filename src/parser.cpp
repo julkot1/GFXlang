@@ -410,6 +410,7 @@ static Expr parse_len(Parser& p) {
 static Expr parse_primary(Parser& p) {
     switch (peek(p).kind) {
         case TokenKind::IntLit:    return parse_literal(p, ExprKind::IntLit);
+        case TokenKind::ByteLit:   return parse_literal(p, ExprKind::ByteLit);
         case TokenKind::FloatLit:  return parse_literal(p, ExprKind::FloatLit);
         case TokenKind::StringLit: return parse_literal(p, ExprKind::StringLit);
         case TokenKind::KwNull:    return parse_literal(p, ExprKind::NullLit);
@@ -439,14 +440,43 @@ static Expr parse_postfix(Parser& p) {
             expr = access;
         } else if (match(p, TokenKind::LBracket)) {
             Token open = p.tokens[p.pos - 1];
-            Expr idx = parse_expr(p);
-            expect(p, TokenKind::RBracket, "']'");
-            Expr index_expr;
-            index_expr.kind = ExprKind::Index;
-            index_expr.args.push_back(expr);
-            index_expr.args.push_back(idx);
-            index_expr.line = open.line;
-            expr = index_expr;
+            if (match(p, TokenKind::DotDot)) {
+                Expr slice_expr;
+                slice_expr.kind = ExprKind::Slice;
+                slice_expr.args.push_back(expr);
+                slice_expr.has_slice_start = false;
+                if (!check(p, TokenKind::RBracket)) {
+                    slice_expr.has_slice_end = true;
+                    slice_expr.args.push_back(parse_expr(p));
+                }
+                expect(p, TokenKind::RBracket, "']'");
+                slice_expr.line = open.line;
+                expr = slice_expr;
+            } else {
+                Expr first = parse_expr(p);
+                if (match(p, TokenKind::DotDot)) {
+                    Expr slice_expr;
+                    slice_expr.kind = ExprKind::Slice;
+                    slice_expr.args.push_back(expr);
+                    slice_expr.args.push_back(first);
+                    slice_expr.has_slice_start = true;
+                    if (!check(p, TokenKind::RBracket)) {
+                        slice_expr.has_slice_end = true;
+                        slice_expr.args.push_back(parse_expr(p));
+                    }
+                    expect(p, TokenKind::RBracket, "']'");
+                    slice_expr.line = open.line;
+                    expr = slice_expr;
+                } else {
+                    expect(p, TokenKind::RBracket, "']'");
+                    Expr index_expr;
+                    index_expr.kind = ExprKind::Index;
+                    index_expr.args.push_back(expr);
+                    index_expr.args.push_back(first);
+                    index_expr.line = open.line;
+                    expr = index_expr;
+                }
+            }
         } else {
             break;
         }

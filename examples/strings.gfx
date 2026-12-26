@@ -1,0 +1,111 @@
+// Build & run: ./build/gfxc --no-gfx examples/strings.gfx -o app && ./app
+
+@import std::io;
+@import std::str;
+
+extern fn puts(s: cstring) -> int;
+
+struct Entry {
+    key: string,
+    val: string,
+}
+
+// Zero-copy key = value parser using slices and std::str::trim
+fn parse_entry(line: string) -> Entry {
+    let clean: string = str::trim(line);
+    let eq_idx: int = str::find(clean, "=");
+    if (eq_idx < 0) {
+        return Entry { key: clean, val: "" };
+    }
+    let k: string = str::trim(clean[..eq_idx]);
+    let v: string = str::trim(clean[eq_idx + 1 ..]);
+    return Entry { key: k, val: v };
+}
+
+// Custom ASCII uppercase built on u8 indexing and Arena-allocated Array<u8>
+fn to_upper(a: Arena, s: string) -> string {
+    let n: int = len(s);
+    let out: Array<u8> = a::alloc<u8>(n + 1);
+    for (let i: int = 0; i < n; i = i + 1) {
+        let ch: u8 = s[i];
+        if (ch >= 'a' and ch <= 'z') {
+            ch = ch - 32;
+        }
+        out[i] = ch;
+    }
+    out[n] = '\0';
+    return str::from_bytes(out[..n]);
+}
+
+// Zero-allocation CSV walker using fat-slice ranges [start..end]
+fn print_csv_items(csv: string) {
+    let rest: string = csv;
+    let index: int = 1;
+    for (; !str::is_empty(rest); index = index + 1) {
+        let comma: int = str::find(rest, ",");
+        let item: string = "";
+        if (comma < 0) {
+            item = str::trim(rest);
+            rest = "";
+        } else {
+            item = str::trim(rest[..comma]);
+            rest = rest[comma + 1 ..];
+        }
+        let prefix: string = str::concat(frame, "  #", str::from_int(frame, index));
+        print(str::concat(frame, prefix, str::concat(frame, ": ", item)));
+    }
+}
+
+fn init() -> int {
+    let store: Arena = Arena::new();
+
+    let greeting: string = "Hello, world!\n\tWelcome to fat-slice strings.";
+    print(greeting);
+    let word: string = greeting[7..12]; // "world" (zero-copy slice, not null-terminated)
+    print(str::concat(frame, "sliced word: ", word));
+
+    print("\n--- Config Entries ---");
+    let lines: Array<string, 3> = [
+        "  host = localhost:8080  ",
+        "  workers = 8            ",
+        "  env = production       ",
+    ];
+    for (let i: int = 0; i < len(lines); i = i + 1) {
+        let e: Entry = parse_entry(lines[i]);
+        let kv: string = str::concat(frame, e.key, str::concat(frame, " => ", e.val));
+        print(kv);
+
+        if (e.key == "host" and str::contains(e.val, ":")) {
+            let colon: int = str::rfind(e.val, ":");
+            print(str::concat(frame, "  hostname: ", e.val[..colon]));
+            print(str::concat(frame, "  port:     ", e.val[colon + 1 ..]));
+        }
+    }
+
+    print("\n--- CSV Items ---");
+    print_csv_items("apple, banana, cherry, date");
+
+    print("\n--- Formatting & Arena Lifetimes ---");
+    let shout: string = to_upper(store, "quiet message -> loud!");
+    let summary: string = str::concat(
+        store,
+        str::concat(frame, "items=", str::from_int(frame, 4)),
+        str::concat(frame, ", ratio=", str::from_float(frame, 0.875))
+    );
+
+    frame::reset(); // scratch strings cleared; `store` strings stay alive
+    print(shout);
+    print(summary);
+
+    let code: Array<u8, 6> = ['I', 'D', '-', '0', '0', '1'];
+    code[5] = '9';
+    print(str::from_bytes(code)); // ID-009
+
+    print("\n--- C FFI (puts) ---");
+    let c_word: cstring = str::cstr(frame, word); // null-terminates the "world" sub-slice
+    puts(c_word);
+    puts(cast<cstring>("direct literal via cast<cstring>"));
+
+    store::free();
+    return 0;
+}

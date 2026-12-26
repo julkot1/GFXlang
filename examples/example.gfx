@@ -7,7 +7,7 @@ struct Vertex {
 
 extern fn getpid() -> int;
 extern fn putchar(c: int) -> int;
-extern fn puts(s: string) -> int;
+extern fn puts(s: cstring) -> int;
 
 enum Color {
     Red,

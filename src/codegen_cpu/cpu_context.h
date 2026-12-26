@@ -59,6 +59,7 @@ struct CpuCodegen {
 
     llvm::StructType* arena_ty = nullptr;
     llvm::StructType* null_ty = nullptr;
+    llvm::StructType* string_ty = nullptr;
     TaggedTypeCache dyn_arrays;
     TaggedTypeCache pools;
     TaggedTypeCache handles;
@@ -71,10 +72,18 @@ struct CpuCodegen {
     llvm::Function* rt_print_i32 = nullptr;
     llvm::Function* rt_print_f32 = nullptr;
     llvm::Function* rt_print_str = nullptr;
+    llvm::Function* rt_print_cstr = nullptr;
     llvm::Function* rt_print_vec = nullptr;
+
+    llvm::Function* rt_index_check = nullptr;
+    llvm::Function* rt_slice_check = nullptr;
+    llvm::Function* rt_str_eq = nullptr;
+    llvm::Function* rt_str_cmp = nullptr;
+    llvm::Function* rt_cstr_len = nullptr;
 
     llvm::Function* rt_arena_new = nullptr;
     llvm::Function* rt_arena_alloc = nullptr;
+    llvm::Function* rt_arena_copy = nullptr;
     llvm::Function* rt_arena_reset = nullptr;
     llvm::Function* rt_arena_free = nullptr;
     llvm::Function* rt_frame_arena = nullptr;
@@ -105,6 +114,8 @@ llvm::AllocaInst* create_entry_alloca(CpuCodegen& cg, llvm::Type* ty, const std:
 // --- Types & Coercions (cpu_types.cpp) ---
 llvm::StructType* get_arena_type(CpuCodegen& cg);
 llvm::StructType* get_null_type(CpuCodegen& cg);
+llvm::StructType* get_string_type(CpuCodegen& cg);
+bool              is_string_type(const CpuCodegen& cg, llvm::Type* ty);
 llvm::StructType* get_dyn_array_type(CpuCodegen& cg, llvm::Type* elem_ty);
 llvm::Type*       get_dyn_array_elem_type(const CpuCodegen& cg, llvm::Type* ty);
 llvm::StructType* get_pool_type_for(CpuCodegen& cg, llvm::Type* elem_ty);
@@ -118,6 +129,9 @@ const ConstDecl*  get_const_decl(const CpuCodegen& cg, llvm::Type* ty);
 
 llvm::Value* pack_arena(CpuCodegen& cg, llvm::Value* raw_ptr);
 llvm::Value* unpack_arena(CpuCodegen& cg, llvm::Value* arena_val);
+llvm::Value* pack_string(CpuCodegen& cg, llvm::Value* ptr_val, llvm::Value* len_val);
+llvm::Value* unpack_string_ptr(CpuCodegen& cg, llvm::Value* str_val);
+llvm::Value* unpack_string_len(CpuCodegen& cg, llvm::Value* str_val);
 llvm::Value* pack_pool(CpuCodegen& cg, llvm::StructType* pool_ty, llvm::Value* raw_ptr);
 llvm::Value* unpack_pool(CpuCodegen& cg, llvm::Value* pool_val);
 llvm::Value* pack_handle(CpuCodegen& cg, llvm::StructType* handle_ty, llvm::Value* idx_val, llvm::Value* gen_val);
@@ -141,6 +155,7 @@ llvm::Type*  lower_type(CpuCodegen& cg, const Type& t, int line);
 // --- Runtime & Builtins (cpu_builtins.cpp) ---
 void declare_gfx_runtime(CpuCodegen& cg);
 void declare_print_runtime(CpuCodegen& cg);
+void declare_string_runtime(CpuCodegen& cg);
 void declare_arena_runtime(CpuCodegen& cg);
 void declare_pool_runtime(CpuCodegen& cg);
 bool try_emit_builtin_call(CpuCodegen& cg, const Expr& e, llvm::Value*& out);

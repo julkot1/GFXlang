@@ -75,6 +75,19 @@ llvm::StructType* get_null_type(CpuCodegen& cg) {
     return cg.null_ty;
 }
 
+llvm::StructType* get_string_type(CpuCodegen& cg) {
+    if (!cg.string_ty) {
+        llvm::Type* ptr_ty = llvm::PointerType::getUnqual(cg.ctx);
+        llvm::Type* i32_ty = llvm::Type::getInt32Ty(cg.ctx);
+        cg.string_ty = llvm::StructType::create(cg.ctx, {ptr_ty, i32_ty}, "gfx.String");
+    }
+    return cg.string_ty;
+}
+
+bool is_string_type(const CpuCodegen& cg, llvm::Type* ty) {
+    return cg.string_ty && ty == cg.string_ty;
+}
+
 llvm::StructType* get_dyn_array_type(CpuCodegen& cg, llvm::Type* elem_ty) {
     llvm::Type* ptr_ty = llvm::PointerType::getUnqual(cg.ctx);
     llvm::Type* i32_ty = llvm::Type::getInt32Ty(cg.ctx);
@@ -133,6 +146,20 @@ llvm::Value* pack_arena(CpuCodegen& cg, llvm::Value* raw_ptr) {
 
 llvm::Value* unpack_arena(CpuCodegen& cg, llvm::Value* arena_val) {
     return cg.builder.CreateExtractValue(arena_val, {0}, "arena.ptr");
+}
+
+llvm::Value* pack_string(CpuCodegen& cg, llvm::Value* ptr_val, llvm::Value* len_val) {
+    llvm::Value* agg = llvm::PoisonValue::get(get_string_type(cg));
+    agg = cg.builder.CreateInsertValue(agg, ptr_val, {0});
+    return cg.builder.CreateInsertValue(agg, len_val, {1}, "str");
+}
+
+llvm::Value* unpack_string_ptr(CpuCodegen& cg, llvm::Value* str_val) {
+    return cg.builder.CreateExtractValue(str_val, {0}, "str.ptr");
+}
+
+llvm::Value* unpack_string_len(CpuCodegen& cg, llvm::Value* str_val) {
+    return cg.builder.CreateExtractValue(str_val, {1}, "str.len");
 }
 
 llvm::Value* pack_pool(CpuCodegen& cg, llvm::StructType* pool_ty, llvm::Value* raw_ptr) {
@@ -248,6 +275,46 @@ llvm::Value* coerce_to_type(CpuCodegen& cg, llvm::Value* val, llvm::Type* dst_ty
     if (get_const_decl(cg, val->getType())) {
         val = unpack_const_val(cg, val);
         if (val->getType() == dst_ty) return val;
+    }
+
+    if (dst_ty->isIntegerTy(8) && val->getType()->isIntegerTy(32) &&
+        src_expr && src_expr->kind == ExprKind::IntLit) {
+        if (auto* ci = llvm::dyn_cast<llvm::ConstantInt>(val)) {
+            int64_t raw = ci->getSExtValue();
+            if (raw >= 0 && raw <= 255) {
+                return llvm::ConstantInt::get(dst_ty, static_cast<uint64_t>(raw));
+            }
+        }
+    }
+
+    if (src_expr && src_expr->kind == ExprKind::Array) {
+        if (auto* src_arr = llvm::dyn_cast<llvm::ArrayType>(val->getType())) {
+            llvm::Type* want_elem = nullptr;
+            if (auto* dst_arr = llvm::dyn_cast<llvm::ArrayType>(dst_ty)) {
+                want_elem = dst_arr->getElementType();
+            } else {
+                want_elem = get_dyn_array_elem_type(cg, dst_ty);
+            }
+            if (want_elem && want_elem->isIntegerTy(8) && src_arr->getElementType()->isIntegerTy(32)) {
+                bool all_u8_lits = (src_expr->args.size() == src_arr->getNumElements());
+                for (const Expr& item : src_expr->args) {
+                    if (item.kind != ExprKind::IntLit) { all_u8_lits = false; break; }
+                    int v_int = std::stoi(item.text);
+                    if (v_int < 0 || v_int > 255) { all_u8_lits = false; break; }
+                }
+                if (all_u8_lits) {
+                    auto* u8_arr_ty = llvm::ArrayType::get(want_elem, src_arr->getNumElements());
+                    llvm::Value* agg = llvm::PoisonValue::get(u8_arr_ty);
+                    for (unsigned i = 0; i < src_expr->args.size(); i++) {
+                        int v_int = std::stoi(src_expr->args[i].text);
+                        agg = cg.builder.CreateInsertValue(
+                            agg, llvm::ConstantInt::get(want_elem, static_cast<uint64_t>(v_int)), {i});
+                    }
+                    if (u8_arr_ty == dst_ty) return agg;
+                    val = agg;
+                }
+            }
+        }
     }
 
     llvm::Type* dst_elem = get_dyn_array_elem_type(cg, dst_ty);
@@ -369,9 +436,11 @@ llvm::Type* lower_type(CpuCodegen& cg, const Type& t, int line) {
     llvm::Type* f32 = llvm::Type::getFloatTy(cg.ctx);
     switch (t.kind) {
         case TypeKind::Int:     return llvm::Type::getInt32Ty(cg.ctx);
+        case TypeKind::U8:      return llvm::Type::getInt8Ty(cg.ctx);
         case TypeKind::Float:   return f32;
         case TypeKind::Bool:    return llvm::Type::getInt1Ty(cg.ctx);
-        case TypeKind::String:  return llvm::PointerType::getUnqual(cg.ctx);
+        case TypeKind::String:  return get_string_type(cg);
+        case TypeKind::CString: return llvm::PointerType::getUnqual(cg.ctx);
         case TypeKind::Void:    return llvm::Type::getVoidTy(cg.ctx);
         case TypeKind::Vector2: return llvm::ArrayType::get(f32, 2);
         case TypeKind::Vector3: return llvm::ArrayType::get(f32, 3);

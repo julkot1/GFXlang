@@ -125,11 +125,12 @@ llvm::Value* emit_cond_i1(CpuCodegen& cg, const Expr& e) {
     if (ty->isIntegerTy(1)) return v;
     if (ty->isIntegerTy())  return cg.builder.CreateICmpNE(v, llvm::ConstantInt::get(ty, 0), "cond");
     if (ty->isFloatTy())    return cg.builder.CreateFCmpONE(v, llvm::ConstantFP::get(ty, 0.0), "cond");
+    if (ty->isPointerTy())  return cg.builder.CreateIsNotNull(v, "cond");
     if (get_handle_elem_type(cg, ty)) {
         llvm::Value* gen = unpack_handle_gen(cg, v);
         return cg.builder.CreateICmpNE(gen, llvm::ConstantInt::get(gen->getType(), 0), "cond");
     }
-    add_error(cg, e.line, "if condition must be bool, int, float, or Handle<T>");
+    add_error(cg, e.line, "if condition must be bool, int, u8, float, cstring, or Handle<T>");
     return nullptr;
 }
 
@@ -247,7 +248,7 @@ static void emit_switch(CpuCodegen& cg, const Stmt& st) {
     llvm::Type* subj_ty = subj->getType();
     llvm::Value* subj_key = extract_switch_key(cg, subj);
     if (!subj_key) {
-        add_error(cg, st.line, "switch expression must be int, bool, enum, or consts");
+        add_error(cg, st.line, "switch expression must be int, u8, bool, enum, or consts");
         return;
     }
 

@@ -8,7 +8,7 @@ void declare_gfx_runtime(CpuCodegen& cg) {
     llvm::Type* ptr_ty  = llvm::PointerType::getUnqual(cg.ctx);
 
     cg.rt_window = llvm::Function::Create(
-        llvm::FunctionType::get(void_ty, {i32_ty, i32_ty, ptr_ty}, false),
+        llvm::FunctionType::get(void_ty, {i32_ty, i32_ty, ptr_ty, i32_ty}, false),
         llvm::Function::ExternalLinkage, WINDOW_FUNC_NAME, cg.mod);
 
     cg.rt_clear = llvm::Function::Create(
@@ -39,12 +39,42 @@ void declare_print_runtime(CpuCodegen& cg) {
         llvm::Function::ExternalLinkage, PRINT_F32_FUNC_NAME, cg.mod);
 
     cg.rt_print_str = llvm::Function::Create(
-        llvm::FunctionType::get(void_ty, {ptr_ty}, false),
+        llvm::FunctionType::get(void_ty, {ptr_ty, i32_ty}, false),
         llvm::Function::ExternalLinkage, PRINT_STR_FUNC_NAME, cg.mod);
+
+    cg.rt_print_cstr = llvm::Function::Create(
+        llvm::FunctionType::get(void_ty, {ptr_ty}, false),
+        llvm::Function::ExternalLinkage, PRINT_CSTR_FUNC_NAME, cg.mod);
 
     cg.rt_print_vec = llvm::Function::Create(
         llvm::FunctionType::get(void_ty, {ptr_ty, i32_ty}, false),
         llvm::Function::ExternalLinkage, PRINT_VEC_FUNC_NAME, cg.mod);
+}
+
+void declare_string_runtime(CpuCodegen& cg) {
+    llvm::Type* void_ty = llvm::Type::getVoidTy(cg.ctx);
+    llvm::Type* i32_ty  = llvm::Type::getInt32Ty(cg.ctx);
+    llvm::Type* ptr_ty  = llvm::PointerType::getUnqual(cg.ctx);
+
+    cg.rt_index_check = llvm::Function::Create(
+        llvm::FunctionType::get(void_ty, {i32_ty, i32_ty}, false),
+        llvm::Function::ExternalLinkage, INDEX_CHECK_FUNC_NAME, cg.mod);
+
+    cg.rt_slice_check = llvm::Function::Create(
+        llvm::FunctionType::get(void_ty, {i32_ty, i32_ty, i32_ty}, false),
+        llvm::Function::ExternalLinkage, SLICE_CHECK_FUNC_NAME, cg.mod);
+
+    cg.rt_str_eq = llvm::Function::Create(
+        llvm::FunctionType::get(i32_ty, {ptr_ty, i32_ty, ptr_ty, i32_ty}, false),
+        llvm::Function::ExternalLinkage, STR_EQ_FUNC_NAME, cg.mod);
+
+    cg.rt_str_cmp = llvm::Function::Create(
+        llvm::FunctionType::get(i32_ty, {ptr_ty, i32_ty, ptr_ty, i32_ty}, false),
+        llvm::Function::ExternalLinkage, STR_CMP_FUNC_NAME, cg.mod);
+
+    cg.rt_cstr_len = llvm::Function::Create(
+        llvm::FunctionType::get(i32_ty, {ptr_ty}, false),
+        llvm::Function::ExternalLinkage, CSTR_LEN_FUNC_NAME, cg.mod);
 }
 
 void declare_arena_runtime(CpuCodegen& cg) {
@@ -59,6 +89,10 @@ void declare_arena_runtime(CpuCodegen& cg) {
     cg.rt_arena_alloc = llvm::Function::Create(
         llvm::FunctionType::get(ptr_ty, {ptr_ty, i64_ty, i64_ty}, false),
         llvm::Function::ExternalLinkage, ARENA_ALLOC_FUNC_NAME, cg.mod);
+
+    cg.rt_arena_copy = llvm::Function::Create(
+        llvm::FunctionType::get(ptr_ty, {ptr_ty, ptr_ty, i64_ty, i64_ty}, false),
+        llvm::Function::ExternalLinkage, ARENA_COPY_FUNC_NAME, cg.mod);
 
     cg.rt_arena_reset = llvm::Function::Create(
         llvm::FunctionType::get(void_ty, {ptr_ty}, false),
@@ -160,9 +194,18 @@ static llvm::Value* emit_window_call(CpuCodegen& cg, const Expr& e) {
     }
     llvm::Value* w = eval_rvalue(cg, emit_expr(cg, e.args[0]));
     llvm::Value* h = eval_rvalue(cg, emit_expr(cg, e.args[1]));
-    llvm::Value* title = eval_rvalue(cg, emit_expr(cg, e.args[2]));
+    llvm::Value* title = emit_expr_for_type(cg, e.args[2], get_string_type(cg));
     if (!w || !h || !title) return nullptr;
-    return cg.builder.CreateCall(cg.rt_window, {w, h, title});
+    if (!w->getType()->isIntegerTy(32) || !h->getType()->isIntegerTy(32)) {
+        add_error(cg, e.line, "window() width and height must be int");
+        return nullptr;
+    }
+    if (!is_string_type(cg, title->getType())) {
+        add_error(cg, e.args[2].line, "window() title must be string");
+        return nullptr;
+    }
+    return cg.builder.CreateCall(
+        cg.rt_window, {w, h, unpack_string_ptr(cg, title), unpack_string_len(cg, title)});
 }
 
 static llvm::Value* emit_clear_call(CpuCodegen& cg, const Expr& e) {
@@ -189,12 +232,20 @@ static llvm::Value* emit_print_call(CpuCodegen& cg, const Expr& e) {
 
     llvm::Type* ty = v->getType();
     if (ty->isIntegerTy(32)) return cg.builder.CreateCall(cg.rt_print_i32, {v});
+    if (ty->isIntegerTy(8)) {
+        llvm::Value* wide = cg.builder.CreateZExt(v, llvm::Type::getInt32Ty(cg.ctx));
+        return cg.builder.CreateCall(cg.rt_print_i32, {wide});
+    }
     if (ty->isFloatTy())     return cg.builder.CreateCall(cg.rt_print_f32, {v});
-    if (ty->isPointerTy())   return cg.builder.CreateCall(cg.rt_print_str, {v});
+    if (is_string_type(cg, ty)) {
+        return cg.builder.CreateCall(
+            cg.rt_print_str, {unpack_string_ptr(cg, v), unpack_string_len(cg, v)});
+    }
+    if (ty->isPointerTy())   return cg.builder.CreateCall(cg.rt_print_cstr, {v});
     if (ty->isIntegerTy(1)) {
         llvm::Value* s = cg.builder.CreateSelect(
             v, cg.builder.CreateGlobalString("true"), cg.builder.CreateGlobalString("false"));
-        return cg.builder.CreateCall(cg.rt_print_str, {s});
+        return cg.builder.CreateCall(cg.rt_print_cstr, {s});
     }
     if (auto* arr = llvm::dyn_cast<llvm::ArrayType>(ty)) {
         if (arr->getElementType()->isFloatTy()) {
@@ -213,7 +264,7 @@ static llvm::Value* emit_print_call(CpuCodegen& cg, const Expr& e) {
             llvm::Value* name_str = cg.builder.CreateGlobalString(en->name + "::" + en->values[i]);
             label = cg.builder.CreateSelect(match, name_str, label);
         }
-        return cg.builder.CreateCall(cg.rt_print_str, {label});
+        return cg.builder.CreateCall(cg.rt_print_cstr, {label});
     }
 
     add_error(cg, e.line, "print() does not support this type");
@@ -381,12 +432,95 @@ static llvm::Value* emit_arena_new(CpuCodegen& cg, const Expr& e) {
     return pack_arena(cg, raw_ptr);
 }
 
+static llvm::Value* emit_arena_copy_array(CpuCodegen& cg, llvm::Value* arena_ptr, const Expr& e) {
+    if (e.args.size() != 1) {
+        add_error(cg, e.line, "copy expects 1 array argument: arena::copy<T>(arr)");
+        return nullptr;
+    }
+    if (e.type_args.size() > 1) {
+        add_error(cg, e.line, "copy expects at most 1 type argument: arena::copy<T>(arr)");
+        return nullptr;
+    }
+
+    llvm::Type* elem_ty = nullptr;
+    llvm::StructType* dyn_ty = nullptr;
+    llvm::Value* src_view = nullptr;
+
+    if (e.type_args.size() == 1) {
+        if (e.type_args[0].kind == TypeKind::Void || e.type_args[0].kind == TypeKind::Ref) {
+            add_error(cg, e.line, "cannot copy '" + e.type_args[0].name + "' array in Arena");
+            return nullptr;
+        }
+        elem_ty = lower_type(cg, e.type_args[0], e.line);
+        if (!elem_ty) return nullptr;
+        dyn_ty = get_dyn_array_type(cg, elem_ty);
+        src_view = emit_expr_for_type(cg, e.args[0], dyn_ty);
+        if (!src_view) return nullptr;
+        if (src_view->getType() != dyn_ty) {
+            add_error(cg, e.args[0].line, "copy<T>(arr) expects an Array<T> or Array<T, N>");
+            return nullptr;
+        }
+    } else {
+        llvm::Value* raw = emit_expr(cg, e.args[0]);
+        if (!raw) return nullptr;
+        llvm::Type* probe_ty = raw->getType();
+        if (llvm::Type* ref_elem = get_ref_elem_type(cg, probe_ty)) {
+            probe_ty = ref_elem;
+        }
+        if (const ConstDecl* cd = get_const_decl(cg, probe_ty)) {
+            (void)cd;
+            probe_ty = llvm::cast<llvm::StructType>(probe_ty)->getElementType(1);
+        }
+        if (llvm::Type* dyn_elem = get_dyn_array_elem_type(cg, probe_ty)) {
+            elem_ty = dyn_elem;
+        } else if (auto* arr_ty = llvm::dyn_cast<llvm::ArrayType>(probe_ty)) {
+            elem_ty = arr_ty->getElementType();
+        }
+        if (!elem_ty) {
+            add_error(cg, e.args[0].line, "copy(arr) expects an Array<T> or Array<T, N>");
+            return nullptr;
+        }
+        dyn_ty = get_dyn_array_type(cg, elem_ty);
+        src_view = coerce_to_type(cg, raw, dyn_ty, &e.args[0]);
+        if (!src_view || src_view->getType() != dyn_ty) {
+            add_error(cg, e.args[0].line, "copy(arr) expects an Array<T> or Array<T, N>");
+            return nullptr;
+        }
+    }
+
+    llvm::Value* src_ptr = cg.builder.CreateExtractValue(src_view, {0}, "copy.src");
+    llvm::Value* count_val = cg.builder.CreateExtractValue(src_view, {1}, "copy.len");
+
+    llvm::Type* i32_ty = llvm::Type::getInt32Ty(cg.ctx);
+    llvm::Type* i64_ty = llvm::Type::getInt64Ty(cg.ctx);
+    llvm::Value* zero32 = llvm::ConstantInt::get(i32_ty, 0);
+    llvm::Value* is_neg = cg.builder.CreateICmpSLT(count_val, zero32);
+    llvm::Value* safe_count = cg.builder.CreateSelect(is_neg, zero32, count_val, "copy.count");
+
+    const llvm::DataLayout& dl = cg.mod.getDataLayout();
+    uint64_t elem_size = dl.getTypeAllocSize(elem_ty);
+    uint64_t elem_align = dl.getABITypeAlign(elem_ty).value();
+
+    llvm::Value* count_i64 = cg.builder.CreateZExt(safe_count, i64_ty);
+    llvm::Value* total_bytes = cg.builder.CreateMul(
+        count_i64, llvm::ConstantInt::get(i64_ty, elem_size), "copy.bytes");
+    llvm::Value* align_val = llvm::ConstantInt::get(i64_ty, elem_align);
+
+    llvm::Value* raw_ptr = cg.builder.CreateCall(
+        cg.rt_arena_copy, {arena_ptr, src_ptr, total_bytes, align_val}, "arena.copy");
+
+    llvm::Value* arr = llvm::PoisonValue::get(dyn_ty);
+    arr = cg.builder.CreateInsertValue(arr, raw_ptr, {0});
+    return cg.builder.CreateInsertValue(arr, safe_count, {1}, "arr.copy");
+}
+
 static llvm::Value* emit_arena_instance_call(CpuCodegen& cg, const VarSlot* slot, const Expr& e) {
     llvm::Value* arena_val = cg.builder.CreateLoad(slot->type, slot->ptr, e.type.name);
     llvm::Value* arena_ptr = unpack_arena(cg, arena_val);
 
     if (e.text == METHOD_ALLOC)     return emit_arena_alloc_array(cg, arena_ptr, e);
     if (e.text == METHOD_ALLOC_ONE) return emit_arena_alloc_one(cg, arena_ptr, e);
+    if (e.text == METHOD_COPY)      return emit_arena_copy_array(cg, arena_ptr, e);
     if (e.text == METHOD_RESET) {
         if (!e.args.empty()) {
             add_error(cg, e.line, "Arena::reset() takes no arguments");
@@ -416,6 +550,10 @@ static llvm::Value* emit_frame_call(CpuCodegen& cg, const Expr& e) {
     if (e.text == METHOD_ALLOC_ONE) {
         llvm::Value* arena_ptr = cg.builder.CreateCall(cg.rt_frame_arena, {}, "frame.arena");
         return emit_arena_alloc_one(cg, arena_ptr, e);
+    }
+    if (e.text == METHOD_COPY) {
+        llvm::Value* arena_ptr = cg.builder.CreateCall(cg.rt_frame_arena, {}, "frame.arena");
+        return emit_arena_copy_array(cg, arena_ptr, e);
     }
     if (e.text == METHOD_RESET) {
         if (!e.args.empty()) {

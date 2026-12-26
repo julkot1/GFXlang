@@ -1,0 +1,234 @@
+fn is_empty(s: string) -> bool {
+    return len(s) == 0;
+}
+
+fn eq(a: string, b: string) -> bool {
+    return a == b;
+}
+
+fn starts_with(s: string, prefix: string) -> bool {
+    let plen: int = len(prefix);
+    if (plen > len(s)) {
+        return cast<bool>(0);
+    }
+    return s[..plen] == prefix;
+}
+
+fn ends_with(s: string, suffix: string) -> bool {
+    let slen: int = len(s);
+    let suflen: int = len(suffix);
+    if (suflen > slen) {
+        return cast<bool>(0);
+    }
+    return s[slen - suflen .. slen] == suffix;
+}
+
+fn find(s: string, needle: string) -> int {
+    let slen: int = len(s);
+    let nlen: int = len(needle);
+    if (nlen == 0) {
+        return 0;
+    }
+    if (nlen > slen) {
+        return -1;
+    }
+    let first: u8 = needle[0];
+    let limit: int = slen - nlen;
+    for (let i: int = 0; i <= limit; i = i + 1) {
+        if (s[i] == first and s[i .. i + nlen] == needle) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn rfind(s: string, needle: string) -> int {
+    let slen: int = len(s);
+    let nlen: int = len(needle);
+    if (nlen == 0) {
+        return slen;
+    }
+    if (nlen > slen) {
+        return -1;
+    }
+    let first: u8 = needle[0];
+    for (let i: int = slen - nlen; i >= 0; i = i - 1) {
+        if (s[i] == first and s[i .. i + nlen] == needle) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn contains(s: string, needle: string) -> bool {
+    return find(s, needle) >= 0;
+}
+
+fn is_space(b: u8) -> bool {
+    return b == ' ' or b == '\t' or b == '\n' or b == '\r';
+}
+
+fn trim_left(s: string) -> string {
+    let n: int = len(s);
+    for (let i: int = 0; i < n; i = i + 1) {
+        if (!is_space(s[i])) {
+            return s[i..n];
+        }
+    }
+    return s[n..n];
+}
+
+fn trim_right(s: string) -> string {
+    let end: int = len(s);
+    for (; end > 0; end = end - 1) {
+        if (!is_space(s[end - 1])) {
+            return s[..end];
+        }
+    }
+    return s[..0];
+}
+
+fn trim(s: string) -> string {
+    return trim_right(trim_left(s));
+}
+
+fn from_cstr(cs: cstring) -> string {
+    return cast<string>(cs);
+}
+
+fn from_bytes(bytes: Array<u8>) -> string {
+    return cast<string>(bytes);
+}
+
+fn to_bytes(s: string) -> Array<u8> {
+    return cast<Array<u8>>(s);
+}
+
+fn copy_bytes(a: Arena, bytes: Array<u8>) -> string {
+    let n: int = len(bytes);
+    let buf: Array<u8> = a::alloc<u8>(n + 1);
+    for (let i: int = 0; i < n; i = i + 1) {
+        buf[i] = bytes[i];
+    }
+    buf[n] = '\0';
+    return cast<string>(buf[..n]);
+}
+
+fn copy(a: Arena, s: string) -> string {
+    return copy_bytes(a, cast<Array<u8>>(s));
+}
+
+fn cstr(a: Arena, s: string) -> cstring {
+    return cast<cstring>(copy(a, s));
+}
+
+fn concat(a: Arena, lhs: string, rhs: string) -> string {
+    let n1: int = len(lhs);
+    let n2: int = len(rhs);
+    let total: int = n1 + n2;
+    let buf: Array<u8> = a::alloc<u8>(total + 1);
+    for (let i: int = 0; i < n1; i = i + 1) {
+        buf[i] = lhs[i];
+    }
+    for (let j: int = 0; j < n2; j = j + 1) {
+        buf[n1 + j] = rhs[j];
+    }
+    buf[total] = '\0';
+    return cast<string>(buf[..total]);
+}
+
+fn from_int(a: Arena, v: int) -> string {
+    if (v == 0) {
+        return copy(a, "0");
+    }
+    let tmp: Array<u8, 16>;
+    let pos: int = 16;
+    let neg: bool = v < 0;
+    let n: int = v;
+    if (!neg) {
+        n = -n;
+    }
+    for (; n < 0; n = n / 10) {
+        let digit: int = -(n % 10);
+        pos = pos - 1;
+        tmp[pos] = cast<u8>(48 + digit);
+    }
+    if (neg) {
+        pos = pos - 1;
+        tmp[pos] = '-';
+    }
+    return copy_bytes(a, tmp[pos..16]);
+}
+
+fn from_float(a: Arena, v: float) -> string {
+    if (!(v == v)) {
+        return copy(a, "nan");
+    }
+    if (v > 0.0 and v + v == v) {
+        return copy(a, "inf");
+    }
+    if (v < 0.0 and v + v == v) {
+        return copy(a, "-inf");
+    }
+
+    let neg: bool = v < 0.0;
+    let x: float = v;
+    if (neg) {
+        x = -x;
+    }
+
+    let int_part: int = cast<int>(x);
+    let frac: int = cast<int>((x - cast<float>(int_part)) * 1000000.0 + 0.5);
+    if (frac >= 1000000) {
+        int_part = int_part + 1;
+        frac = frac - 1000000;
+    }
+
+    if (int_part == 0 and frac == 0) {
+        return copy(a, "0");
+    }
+
+    let tmp: Array<u8, 32>;
+    let out: int = 0;
+    if (neg) {
+        tmp[out] = '-';
+        out = out + 1;
+    }
+
+    if (int_part == 0) {
+        tmp[out] = '0';
+        out = out + 1;
+    } else {
+        let digits: Array<u8, 12>;
+        let dpos: int = 12;
+        let n: int = int_part;
+        for (; n > 0; n = n / 10) {
+            dpos = dpos - 1;
+            digits[dpos] = cast<u8>(48 + (n % 10));
+        }
+        for (let i: int = dpos; i < 12; i = i + 1) {
+            tmp[out] = digits[i];
+            out = out + 1;
+        }
+    }
+
+    if (frac > 0) {
+        let fbuf: Array<u8, 6>;
+        let f: int = frac;
+        for (let k: int = 5; k >= 0; k = k - 1) {
+            fbuf[k] = cast<u8>(48 + (f % 10));
+            f = f / 10;
+        }
+        let flen: int = 6;
+        for (; flen > 1 and fbuf[flen - 1] == '0'; flen = flen - 1) {
+        }
+        tmp[out] = '.';
+        out = out + 1;
+        for (let j: int = 0; j < flen; j = j + 1) {
+            tmp[out] = fbuf[j];
+            out = out + 1;
+        }
+    }
+
+    return copy_bytes(a, tmp[..out]);
+}

@@ -46,7 +46,7 @@ void* __gfxlang_arena_new(size_t initial_cap) {
     return arena;
 }
 
-void* __gfxlang_arena_alloc(void* arena_ptr, size_t size, size_t align) {
+static void* arena_alloc_raw(void* arena_ptr, size_t size, size_t align) {
     if (!arena_ptr) {
         fprintf(stderr, "gfxlang: attempted to allocate from an uninitialized or freed Arena\n");
         abort();
@@ -70,7 +70,6 @@ void* __gfxlang_arena_alloc(void* arena_ptr, size_t size, size_t align) {
             void* ptr = (void*)aligned_addr;
             b->used += padding + size;
             arena->current = b;
-            if (size > 0) memset(ptr, 0, size);
             return ptr;
         }
 
@@ -85,6 +84,24 @@ void* __gfxlang_arena_alloc(void* arena_ptr, size_t size, size_t align) {
         b->next = arena_new_block(next_cap);
         b = b->next;
     }
+}
+
+void* __gfxlang_arena_alloc(void* arena_ptr, size_t size, size_t align) {
+    void* ptr = arena_alloc_raw(arena_ptr, size, align);
+    if (size > 0) memset(ptr, 0, size);
+    return ptr;
+}
+
+void* __gfxlang_arena_copy(void* arena_ptr, const void* src, size_t size, size_t align) {
+    void* ptr = arena_alloc_raw(arena_ptr, size, align);
+    if (size > 0) {
+        if (src) {
+            memcpy(ptr, src, size);
+        } else {
+            memset(ptr, 0, size);
+        }
+    }
+    return ptr;
 }
 
 void __gfxlang_arena_reset(void* arena_ptr) {

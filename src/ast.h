@@ -36,6 +36,7 @@ enum class BinOp {
 
 enum class ExprKind {
     IntLit,
+    ByteLit,
     FloatLit,
     StringLit,
     NullLit,
@@ -46,6 +47,7 @@ enum class ExprKind {
     Binary,
     FieldAccess,
     Index,
+    Slice,
     Call,
     StaticCall,
     ScopedIdent,
@@ -65,6 +67,8 @@ struct Expr {
     std::vector<Type> type_args;          // method type args for StaticCall (e.g. arena::alloc<Vertex>(n))
     std::vector<std::string> field_names; // field names for StructLit
     std::vector<Expr> args;               // child exprs (operand, lhs/rhs, base, call args, tuple/array elems, struct values)
+    bool has_slice_start = false;         // Slice: whether start expr is present
+    bool has_slice_end = false;           // Slice: whether end expr is present
     int line = 0;
 };
 
@@ -94,7 +98,7 @@ enum class StmtKind {
     For,
     Switch,
 };
-typedef struct Stmt;
+struct Stmt;
 struct SwitchCase {
     Expr cond_value;
     std::vector<Stmt> body;

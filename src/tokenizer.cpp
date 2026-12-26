@@ -43,6 +43,7 @@ const char* token_kind_name(TokenKind kind) {
         case TokenKind::Unknown:    return "Unknown";
         case TokenKind::Ident:      return "Ident";
         case TokenKind::IntLit:     return "IntLit";
+        case TokenKind::ByteLit:    return "ByteLit";
         case TokenKind::FloatLit:   return "FloatLit";
         case TokenKind::StringLit:  return "StringLit";
         case TokenKind::KwStruct:   return "KwStruct";
@@ -64,6 +65,7 @@ const char* token_kind_name(TokenKind kind) {
         case TokenKind::Comma:      return "Comma";
         case TokenKind::Semicolon:  return "Semicolon";
         case TokenKind::Dot:        return "Dot";
+        case TokenKind::DotDot:     return "DotDot";
         case TokenKind::Eq:         return "Eq";
         case TokenKind::Minus:      return "Minus";
         case TokenKind::Arrow:      return "Arrow";
@@ -167,20 +169,85 @@ static Token read_number(Lexer& lex, int start_line, int start_col) {
     return {kind, lex.src.substr(start, lex.pos - start), start_line, start_col};
 }
 
+static int hex_val(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+static bool decode_escape(Lexer& lex, char& out) {
+    if (at_end(lex)) return false;
+    char esc = advance(lex);
+    switch (esc) {
+        case 'n':  out = '\n'; return true;
+        case 't':  out = '\t'; return true;
+        case 'r':  out = '\r'; return true;
+        case '0':  out = '\0'; return true;
+        case '\\': out = '\\'; return true;
+        case '"':  out = '"';  return true;
+        case '\'': out = '\''; return true;
+        case 'x': {
+            int hi = hex_val(peek(lex));
+            if (hi < 0) return false;
+            advance(lex);
+            int lo = hex_val(peek(lex));
+            if (lo < 0) return false;
+            advance(lex);
+            out = static_cast<char>((hi << 4) | lo);
+            return true;
+        }
+        default:
+            return false;
+    }
+}
+
 static Token read_string(Lexer& lex, int start_line, int start_col) {
     advance(lex); // opening '"'
     std::string val;
+    bool ok = true;
     while (!at_end(lex) && peek(lex) != '"' && peek(lex) != '\n') {
-        if (peek(lex) == '\\' && peek_next(lex) != '\0' && peek_next(lex) != '\n') {
+        if (peek(lex) == '\\') {
             advance(lex);
+            char decoded = '\0';
+            if (decode_escape(lex, decoded)) {
+                val.push_back(decoded);
+            } else {
+                ok = false;
+            }
+        } else {
+            val.push_back(advance(lex));
         }
-        val.push_back(advance(lex));
     }
     if (peek(lex) == '"') {
         advance(lex);
-        return {TokenKind::StringLit, val, start_line, start_col};
+        return {ok ? TokenKind::StringLit : TokenKind::Unknown, val, start_line, start_col};
     }
     return {TokenKind::Unknown, val, start_line, start_col};
+}
+
+static Token read_char(Lexer& lex, int start_line, int start_col) {
+    advance(lex); // opening '\''
+    if (at_end(lex) || peek(lex) == '\'' || peek(lex) == '\n') {
+        if (peek(lex) == '\'') advance(lex);
+        return {TokenKind::Unknown, "", start_line, start_col};
+    }
+    char ch = '\0';
+    bool ok = true;
+    if (peek(lex) == '\\') {
+        advance(lex);
+        ok = decode_escape(lex, ch);
+    } else {
+        ch = advance(lex);
+    }
+    if (!ok || peek(lex) != '\'') {
+        while (!at_end(lex) && peek(lex) != '\'' && peek(lex) != '\n') advance(lex);
+        if (peek(lex) == '\'') advance(lex);
+        return {TokenKind::Unknown, "", start_line, start_col};
+    }
+    advance(lex); // closing '\''
+    unsigned byte_val = static_cast<unsigned>(static_cast<unsigned char>(ch));
+    return {TokenKind::ByteLit, std::to_string(byte_val), start_line, start_col};
 }
 
 
@@ -195,7 +262,9 @@ static Token read_symbol(Lexer& lex, int start_line, int start_col) {
         case ']': return {TokenKind::RBracket,  "]", start_line, start_col};
         case ',': return {TokenKind::Comma,     ",", start_line, start_col};
         case ';': return {TokenKind::Semicolon, ";", start_line, start_col};
-        case '.': return {TokenKind::Dot,       ".", start_line, start_col};
+        case '.':
+            if (peek(lex) == '.') { advance(lex); return {TokenKind::DotDot, "..", start_line, start_col}; }
+            return {TokenKind::Dot, ".", start_line, start_col};
         case '+': return {TokenKind::Add,       "+", start_line, start_col};
         case '*': return {TokenKind::Mul,       "*", start_line, start_col};
         case '/': return {TokenKind::Div,       "/", start_line, start_col};
@@ -233,6 +302,7 @@ static Token next_token(Lexer& lex) {
     if (is_ident_start(c)) return read_ident(lex, start_line, start_col);
     if (is_digit(c))       return read_number(lex, start_line, start_col);
     if (c == '"')          return read_string(lex, start_line, start_col);
+    if (c == '\'')         return read_char(lex, start_line, start_col);
     return read_symbol(lex, start_line, start_col);
 }
 

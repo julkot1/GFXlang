@@ -22,10 +22,18 @@ constexpr const char* PRINT_FUNC_NAME_CODE    = "print";
 constexpr const char* PRINT_I32_FUNC_NAME     = "__gfxlang_print_i32";
 constexpr const char* PRINT_F32_FUNC_NAME     = "__gfxlang_print_f32";
 constexpr const char* PRINT_STR_FUNC_NAME     = "__gfxlang_print_str";
+constexpr const char* PRINT_CSTR_FUNC_NAME    = "__gfxlang_print_cstr";
 constexpr const char* PRINT_VEC_FUNC_NAME     = "__gfxlang_print_vec";
+
+constexpr const char* INDEX_CHECK_FUNC_NAME      = "__gfxlang_index_check";
+constexpr const char* SLICE_CHECK_FUNC_NAME      = "__gfxlang_slice_check";
+constexpr const char* STR_EQ_FUNC_NAME           = "__gfxlang_str_eq";
+constexpr const char* STR_CMP_FUNC_NAME          = "__gfxlang_str_cmp";
+constexpr const char* CSTR_LEN_FUNC_NAME         = "__gfxlang_cstr_len";
 
 constexpr const char* ARENA_NEW_FUNC_NAME     = "__gfxlang_arena_new";
 constexpr const char* ARENA_ALLOC_FUNC_NAME   = "__gfxlang_arena_alloc";
+constexpr const char* ARENA_COPY_FUNC_NAME    = "__gfxlang_arena_copy";
 constexpr const char* ARENA_RESET_FUNC_NAME   = "__gfxlang_arena_reset";
 constexpr const char* ARENA_FREE_FUNC_NAME    = "__gfxlang_arena_free";
 constexpr const char* FRAME_ARENA_FUNC_NAME   = "__gfxlang_frame_arena";
@@ -44,6 +52,7 @@ constexpr const char* METHOD_FROM             = "from";
 constexpr const char* METHOD_NEW              = "new";
 constexpr const char* METHOD_ALLOC            = "alloc";
 constexpr const char* METHOD_ALLOC_ONE        = "alloc_one";
+constexpr const char* METHOD_COPY             = "copy";
 constexpr const char* METHOD_RESET            = "reset";
 constexpr const char* METHOD_FREE             = "free";
 constexpr const char* METHOD_ADD              = "add";
@@ -55,11 +64,13 @@ constexpr const char* METHOD_REF              = "ref";
 constexpr const char* FRAME_ARENA_NAME        = "frame";
 
 // Built-in type names
-constexpr const char* TYPE_INT    = "int";
-constexpr const char* TYPE_FLOAT  = "float";
-constexpr const char* TYPE_BOOL   = "bool";
-constexpr const char* TYPE_STRING = "string";
-constexpr const char* TYPE_VOID   = "void";
+constexpr const char* TYPE_INT     = "int";
+constexpr const char* TYPE_U8      = "u8";
+constexpr const char* TYPE_FLOAT   = "float";
+constexpr const char* TYPE_BOOL    = "bool";
+constexpr const char* TYPE_STRING  = "string";
+constexpr const char* TYPE_CSTRING = "cstring";
+constexpr const char* TYPE_VOID    = "void";
 constexpr const char* TYPE_TUPLE  = "tuple";
 constexpr const char* TYPE_ARRAY  = "Array";
 constexpr const char* TYPE_STRUCT = "struct";
@@ -107,9 +118,11 @@ constexpr const char* STAGE_FRAGMENT = "fragment";
 
 enum class TypeKind {
     Int,
+    U8,
     Float,
     Bool,
     String,
+    CString,
     Void,
     Tuple,
     Array,
@@ -129,11 +142,13 @@ enum class TypeKind {
 };
 
 inline TypeKind parse_type_kind(const std::string& s) {
-    if (s == TYPE_INT)    return TypeKind::Int;
-    if (s == TYPE_FLOAT)  return TypeKind::Float;
-    if (s == TYPE_BOOL)   return TypeKind::Bool;
-    if (s == TYPE_STRING) return TypeKind::String;
-    if (s == TYPE_VOID)   return TypeKind::Void;
+    if (s == TYPE_INT)     return TypeKind::Int;
+    if (s == TYPE_U8)      return TypeKind::U8;
+    if (s == TYPE_FLOAT)   return TypeKind::Float;
+    if (s == TYPE_BOOL)    return TypeKind::Bool;
+    if (s == TYPE_STRING)  return TypeKind::String;
+    if (s == TYPE_CSTRING) return TypeKind::CString;
+    if (s == TYPE_VOID)    return TypeKind::Void;
     if (s == TYPE_TUPLE)  return TypeKind::Tuple;
     if (s == TYPE_ARRAY)  return TypeKind::Array;
     if (s == TYPE_STRUCT) return TypeKind::Struct;

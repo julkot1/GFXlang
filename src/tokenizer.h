@@ -11,6 +11,7 @@ enum class TokenKind {
     // Identifiers & literals
     Ident,
     IntLit,
+    ByteLit,
     FloatLit,
     StringLit,
 
@@ -47,6 +48,7 @@ enum class TokenKind {
     Comma,     // ,
     Semicolon, // ;
     Dot,       // .
+    DotDot,    // ..
 
     // Operators
     Eq,         // =
