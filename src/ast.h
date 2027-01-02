@@ -138,7 +138,9 @@ struct FnDecl {
 
 struct PipelineDecl {
     std::string name;
-    std::vector<Field> inputs;
+    std::vector<Field> vertex_inputs;    // vertex input v: Vertex;
+    std::vector<Field> inouts;           // inout col: vec3;
+    std::vector<Field> fragment_outputs; // fragment output frag_col: vec4;
     std::vector<FnDecl> stages;
     int line = 0;
 };

@@ -8,6 +8,10 @@ static const std::unordered_map<std::string, TokenKind> kKeywords = {
     {KW_STRUCT, TokenKind::KwStruct},
     {KW_PIPELINE, TokenKind::KwPipeline},
     {KW_INPUT, TokenKind::KwInput},
+    {KW_OUTPUT, TokenKind::KwOutput},
+    {KW_INOUT, TokenKind::KwInout},
+    {KW_VERTEX, TokenKind::KwVertex},
+    {KW_FRAGMENT, TokenKind::KwFragment},
     {KW_FN, TokenKind::KwFn},
     {KW_RETURN, TokenKind::KwReturn},
     {KW_LET, TokenKind::KwLet},
@@ -49,6 +53,10 @@ const char* token_kind_name(TokenKind kind) {
         case TokenKind::KwStruct:   return "KwStruct";
         case TokenKind::KwPipeline: return "KwPipeline";
         case TokenKind::KwInput:    return "KwInput";
+        case TokenKind::KwOutput:   return "KwOutput";
+        case TokenKind::KwInout:    return "KwInout";
+        case TokenKind::KwVertex:   return "KwVertex";
+        case TokenKind::KwFragment: return "KwFragment";
         case TokenKind::KwFn:       return "KwFn";
         case TokenKind::KwReturn:   return "KwReturn";
         case TokenKind::KwLet:      return "KwLet";

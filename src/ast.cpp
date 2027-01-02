@@ -252,9 +252,17 @@ void print_ast(const Program& prog) {
     for (const PipelineDecl& p : prog.pipelines) {
         print_indent(1);
         std::cout << "Pipeline " << p.name << "\n";
-        for (const Field& in : p.inputs) {
+        for (const Field& in : p.vertex_inputs) {
             print_indent(2);
-            std::cout << "Input " << in.name << ": " << format_type(in.type) << "\n";
+            std::cout << "VertexInput " << in.name << ": " << format_type(in.type) << "\n";
+        }
+        for (const Field& io : p.inouts) {
+            print_indent(2);
+            std::cout << "Inout " << io.name << ": " << format_type(io.type) << "\n";
+        }
+        for (const Field& out : p.fragment_outputs) {
+            print_indent(2);
+            std::cout << "FragmentOutput " << out.name << ": " << format_type(out.type) << "\n";
         }
         for (const FnDecl& stage : p.stages) {
             print_fn(stage, 2);

@@ -685,7 +685,12 @@ static StructDecl parse_struct(Parser& p) {
 static FnDecl parse_fn(Parser& p) {
     bool is_extern = match(p, TokenKind::kwExtern);
     Token kw = expect(p, TokenKind::KwFn, "'fn'");
-    Token name = expect(p, TokenKind::Ident, "function name");
+    Token name;
+    if (check(p, TokenKind::KwVertex) || check(p, TokenKind::KwFragment)) {
+        name = advance(p);
+    } else {
+        name = expect(p, TokenKind::Ident, "function name");
+    }
 
     FnDecl fn;
     fn.name = name.text;
@@ -775,7 +780,24 @@ static PipelineDecl parse_pipeline(Parser& p) {
         switch (peek(p).kind) {
             case TokenKind::KwInput:
                 advance(p);
-                pipe.inputs.push_back(parse_field(p));
+                pipe.vertex_inputs.push_back(parse_field(p));
+                expect(p, TokenKind::Semicolon, "';'");
+                break;
+            case TokenKind::KwInout:
+                advance(p);
+                pipe.inouts.push_back(parse_field(p));
+                expect(p, TokenKind::Semicolon, "';'");
+                break;
+            case TokenKind::KwVertex:
+                advance(p);
+                expect(p, TokenKind::KwInput, "'input'");
+                pipe.vertex_inputs.push_back(parse_field(p));
+                expect(p, TokenKind::Semicolon, "';'");
+                break;
+            case TokenKind::KwFragment:
+                advance(p);
+                expect(p, TokenKind::KwOutput, "'output'");
+                pipe.fragment_outputs.push_back(parse_field(p));
                 expect(p, TokenKind::Semicolon, "';'");
                 break;
             case TokenKind::KwFn:
