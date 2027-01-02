@@ -15,8 +15,9 @@ constexpr const char* WINDOW_FUNC_NAME_CODE   = "window";
 constexpr const char* CLEAR_FUNC_NAME         = "__gfxlang_clear";
 constexpr const char* CLEAR_FUNC_NAME_CODE    = "clear";
 
-constexpr const char* CREATE_BUFFER_FUNC_NAME = "__gfxlang_create_buffer";
-constexpr const char* DRAW_FUNC_NAME          = "__gfxlang_draw";
+constexpr const char* CREATE_BUFFER_FUNC_NAME     = "__gfxlang_create_buffer";
+constexpr const char* DRAW_FUNC_NAME              = "__gfxlang_draw";
+constexpr const char* REGISTER_PIPELINE_FUNC_NAME = "__gfxlang_register_pipeline";
 
 constexpr const char* PRINT_FUNC_NAME_CODE    = "print";
 constexpr const char* PRINT_I32_FUNC_NAME     = "__gfxlang_print_i32";

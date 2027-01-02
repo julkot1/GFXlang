@@ -1,6 +1,30 @@
-#include "cpu_context.h"
+#include "context.h"
 
-static void emit_return(CpuCodegen& cg, const Stmt& st) {
+static void emit_return(Codegen& cg, const Stmt& st) {
+    if (cg.target == CodegenTarget::GpuVertex) {
+        if (!st.has_expr) {
+            add_error(cg, st.line, "vertex shader must return vec4");
+            return;
+        }
+        llvm::Type* vec4_ty = make_vec_type(cg, 4);
+        llvm::Value* v = emit_expr_for_type(cg, st.expr, vec4_ty);
+        if (!v) return;
+        if (v->getType() != vec4_ty) {
+            add_error(cg, st.line, "vertex shader return value must be vec4");
+            return;
+        }
+        cg.builder.CreateStore(v, cg.gpu_pos_out);
+        cg.builder.CreateRetVoid();
+        return;
+    }
+    if (cg.target == CodegenTarget::GpuFragment) {
+        if (st.has_expr) {
+            add_error(cg, st.line, "fragment shader cannot return a value");
+            return;
+        }
+        cg.builder.CreateRetVoid();
+        return;
+    }
     if (!st.has_expr) {
         cg.builder.CreateRetVoid();
         return;
@@ -20,7 +44,7 @@ static void emit_return(CpuCodegen& cg, const Stmt& st) {
     cg.builder.CreateRet(v);
 }
 
-static void emit_let(CpuCodegen& cg, const Stmt& st) {
+static void emit_let(Codegen& cg, const Stmt& st) {
     llvm::Type* ty = nullptr;
     llvm::Value* init_val = nullptr;
 
@@ -65,7 +89,7 @@ static void emit_let(CpuCodegen& cg, const Stmt& st) {
     cg.locals[st.name] = {slot, ty};
 }
 
-static void emit_assign(CpuCodegen& cg, const Stmt& st) {
+static void emit_assign(Codegen& cg, const Stmt& st) {
     const VarSlot* slot = lookup_var(cg, st.name);
     if (!slot) {
         add_error(cg, st.line, "assignment to undeclared variable '" + st.name + "'");
@@ -93,7 +117,7 @@ static void emit_assign(CpuCodegen& cg, const Stmt& st) {
     cg.builder.CreateStore(rhs, slot->ptr);
 }
 
-static void emit_lvalue_assign(CpuCodegen& cg, const Stmt& st) {
+static void emit_lvalue_assign(Codegen& cg, const Stmt& st) {
     if (st.args.empty()) return;
     LValue lv = emit_lvalue(cg, st.args[0], true);
     if (!lv.ptr) return;
@@ -108,7 +132,11 @@ static void emit_lvalue_assign(CpuCodegen& cg, const Stmt& st) {
     cg.builder.CreateStore(rhs, lv.ptr);
 }
 
-static void emit_draw(CpuCodegen& cg, const Stmt& st) {
+static void emit_draw(Codegen& cg, const Stmt& st) {
+    if (is_gpu(cg) || cg.no_gfx) {
+        add_error(cg, st.line, "draw is not available in this mode");
+        return;
+    }
     if (st.args.empty()) {
         add_error(cg, st.line, "draw " + st.name + " expects at least 1 buffer argument");
         return;
@@ -118,7 +146,7 @@ static void emit_draw(CpuCodegen& cg, const Stmt& st) {
     if (mesh) cg.builder.CreateCall(cg.rt_draw, {pipe_name, mesh});
 }
 
-llvm::Value* emit_cond_i1(CpuCodegen& cg, const Expr& e) {
+llvm::Value* emit_cond_i1(Codegen& cg, const Expr& e) {
     llvm::Value* v = eval_rvalue(cg, emit_expr(cg, e));
     if (!v) return nullptr;
     llvm::Type* ty = v->getType();
@@ -134,14 +162,14 @@ llvm::Value* emit_cond_i1(CpuCodegen& cg, const Expr& e) {
     return nullptr;
 }
 
-void emit_block_stmts(CpuCodegen& cg, const std::vector<Stmt>& body) {
+void emit_block_stmts(Codegen& cg, const std::vector<Stmt>& body) {
     for (const Stmt& s : body) {
         if (cg.builder.GetInsertBlock()->hasTerminator()) break;
         emit_stmt(cg, s);
     }
 }
 
-static void emit_if(CpuCodegen& cg, const Stmt& st) {
+static void emit_if(Codegen& cg, const Stmt& st) {
     llvm::Value* cond = emit_cond_i1(cg, st.expr);
     if (!cond) return;
 
@@ -176,7 +204,7 @@ static void emit_if(CpuCodegen& cg, const Stmt& st) {
     }
 }
 
-static void emit_for(CpuCodegen& cg, const Stmt& st) {
+static void emit_for(Codegen& cg, const Stmt& st) {
     llvm::Function* fn = cg.builder.GetInsertBlock()->getParent();
 
     auto saved_locals = cg.locals;
@@ -229,7 +257,7 @@ static void emit_for(CpuCodegen& cg, const Stmt& st) {
         delete merge_bb;
     }
 }
-static llvm::Value* extract_switch_key(CpuCodegen& cg, llvm::Value* v) {
+static llvm::Value* extract_switch_key(Codegen& cg, llvm::Value* v) {
     llvm::Type* ty = v->getType();
     if (ty->isIntegerTy())         return v;
     if (get_enum_decl(cg, ty))     return unpack_enum(cg, v);
@@ -241,7 +269,7 @@ static bool is_wildcard_case(const Expr& e) {
     return e.kind == ExprKind::Ident && e.text == "_";
 }
 
-static void emit_switch(CpuCodegen& cg, const Stmt& st) {
+static void emit_switch(Codegen& cg, const Stmt& st) {
     llvm::Value* subj = deref_if_ref(cg, emit_expr(cg, st.expr));
     if (!subj) return;
 
@@ -341,7 +369,7 @@ static void emit_switch(CpuCodegen& cg, const Stmt& st) {
         delete merge_bb;
 	}
 }
-void emit_stmt(CpuCodegen& cg, const Stmt& st) {
+void emit_stmt(Codegen& cg, const Stmt& st) {
     switch (st.kind) {
         case StmtKind::Return:       emit_return(cg, st); break;
         case StmtKind::Let:          emit_let(cg, st); break;

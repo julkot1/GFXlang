@@ -401,7 +401,8 @@ static Expr parse_len(Parser& p) {
 
     Expr e;
     e.kind = ExprKind::Len;
-    e.type = Type{ .name = "int", .kind = TypeKind::Int };
+    e.type.name = TYPE_INT;
+    e.type.kind = TypeKind::Int;
     e.args.push_back(val);
     e.line = kw.line;
     return e;

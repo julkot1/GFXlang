@@ -11,6 +11,9 @@ void __gfxlang_window(int width, int height, const char* title, int title_len);
 void __gfxlang_clear(float r, float g, float b, float a);
 int  __gfxlang_create_buffer(const void* data, size_t byte_size, int vertex_count);
 void __gfxlang_draw(const char* pipeline_name, int buffer_handle);
+void __gfxlang_register_pipeline(const char* name,
+                                 const uint8_t* vert_spv, int vert_len,
+                                 const uint8_t* frag_spv, int frag_len);
 
 void __gfxlang_print_i32(int v);
 void __gfxlang_print_f32(float v);

@@ -1,5 +1,5 @@
 #include "ast.h"
-#include "codegen_cpu.h"
+#include "codegen.h"
 #include "loader.h"
 
 #include <cstdio>
@@ -23,6 +23,15 @@ static bool write_file(const std::string& path, const std::string& data) {
         return false;
     }
     file << data;
+    return file.good();
+}
+
+static bool write_binary_file(const std::string& path, const std::vector<uint8_t>& data) {
+    std::ofstream file(path, std::ios::binary);
+    if (!file.is_open()) {
+        return false;
+    }
+    file.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
     return file.good();
 }
 
@@ -147,7 +156,8 @@ int main(int argc, char** argv) {
 
     std::string obj_path = (out_kind == OutputKind::Object) ? out_path : (out_path + ".o");
     std::string ir;
-    if (!codegen_cpu(modules, ir, obj_path, errors, no_gfx)) {
+    std::vector<CompiledPipeline> pipelines;
+    if (!codegen_program(modules, ir, pipelines, obj_path, errors, no_gfx)) {
         for (const std::string& err : errors) {
             std::cerr << "Codegen error: " << err << "\n";
         }
@@ -158,6 +168,17 @@ int main(int argc, char** argv) {
     if (!write_file(ir_path, ir)) {
         std::cerr << "Error: cannot write IR file '" << ir_path << "'\n";
         return 1;
+    }
+
+    for (const CompiledPipeline& cp : pipelines) {
+        std::string prefix = out_path + "." + cp.name;
+        if (!write_file(prefix + ".vert.ll", cp.vert_ll) ||
+            !write_file(prefix + ".frag.ll", cp.frag_ll) ||
+            !write_binary_file(prefix + ".vert.spv", cp.vert_spv) ||
+            !write_binary_file(prefix + ".frag.spv", cp.frag_spv)) {
+            std::cerr << "Error: cannot write shader dump files for pipeline '" << cp.name << "'\n";
+            return 1;
+        }
     }
 
     if (out_kind == OutputKind::Object) {

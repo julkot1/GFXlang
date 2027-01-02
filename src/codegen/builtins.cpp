@@ -1,6 +1,6 @@
-#include "cpu_context.h"
+#include "context.h"
 
-void declare_gfx_runtime(CpuCodegen& cg) {
+void declare_gfx_runtime(Codegen& cg) {
     llvm::Type* void_ty = llvm::Type::getVoidTy(cg.ctx);
     llvm::Type* i32_ty  = llvm::Type::getInt32Ty(cg.ctx);
     llvm::Type* i64_ty  = llvm::Type::getInt64Ty(cg.ctx);
@@ -22,9 +22,13 @@ void declare_gfx_runtime(CpuCodegen& cg) {
     cg.rt_draw = llvm::Function::Create(
         llvm::FunctionType::get(void_ty, {ptr_ty, i32_ty}, false),
         llvm::Function::ExternalLinkage, DRAW_FUNC_NAME, cg.mod);
+
+    cg.rt_register_pipeline = llvm::Function::Create(
+        llvm::FunctionType::get(void_ty, {ptr_ty, ptr_ty, i32_ty, ptr_ty, i32_ty}, false),
+        llvm::Function::ExternalLinkage, REGISTER_PIPELINE_FUNC_NAME, cg.mod);
 }
 
-void declare_print_runtime(CpuCodegen& cg) {
+void declare_print_runtime(Codegen& cg) {
     llvm::Type* void_ty = llvm::Type::getVoidTy(cg.ctx);
     llvm::Type* i32_ty  = llvm::Type::getInt32Ty(cg.ctx);
     llvm::Type* f32_ty  = llvm::Type::getFloatTy(cg.ctx);
@@ -51,7 +55,7 @@ void declare_print_runtime(CpuCodegen& cg) {
         llvm::Function::ExternalLinkage, PRINT_VEC_FUNC_NAME, cg.mod);
 }
 
-void declare_string_runtime(CpuCodegen& cg) {
+void declare_string_runtime(Codegen& cg) {
     llvm::Type* void_ty = llvm::Type::getVoidTy(cg.ctx);
     llvm::Type* i32_ty  = llvm::Type::getInt32Ty(cg.ctx);
     llvm::Type* ptr_ty  = llvm::PointerType::getUnqual(cg.ctx);
@@ -77,7 +81,7 @@ void declare_string_runtime(CpuCodegen& cg) {
         llvm::Function::ExternalLinkage, CSTR_LEN_FUNC_NAME, cg.mod);
 }
 
-void declare_arena_runtime(CpuCodegen& cg) {
+void declare_arena_runtime(Codegen& cg) {
     llvm::Type* void_ty = llvm::Type::getVoidTy(cg.ctx);
     llvm::Type* i64_ty  = llvm::Type::getInt64Ty(cg.ctx);
     llvm::Type* ptr_ty  = llvm::PointerType::getUnqual(cg.ctx);
@@ -111,7 +115,7 @@ void declare_arena_runtime(CpuCodegen& cg) {
         llvm::Function::ExternalLinkage, FRAME_RESET_FUNC_NAME, cg.mod);
 }
 
-void declare_pool_runtime(CpuCodegen& cg) {
+void declare_pool_runtime(Codegen& cg) {
     llvm::Type* void_ty = llvm::Type::getVoidTy(cg.ctx);
     llvm::Type* i32_ty  = llvm::Type::getInt32Ty(cg.ctx);
     llvm::Type* i64_ty  = llvm::Type::getInt64Ty(cg.ctx);
@@ -152,16 +156,16 @@ void declare_pool_runtime(CpuCodegen& cg) {
 
 // --- Built-in function calls ---
 
-static llvm::Value* emit_vec_ctor(CpuCodegen& cg, const Expr& e, unsigned dim) {
+static llvm::Value* emit_vec_ctor(Codegen& cg, const Expr& e, unsigned dim) {
     std::vector<llvm::Value*> comps;
     for (const Expr& arg : e.args) {
         llvm::Value* v = eval_rvalue(cg, emit_expr(cg, arg));
         if (!v) return nullptr;
         if (v->getType()->isFloatTy()) {
             comps.push_back(v);
-        } else if (auto* arr = llvm::dyn_cast<llvm::ArrayType>(v->getType())) {
-            for (unsigned i = 0; i < arr->getNumElements(); i++) {
-                comps.push_back(cg.builder.CreateExtractValue(v, {i}));
+        } else if (unsigned vdim = get_vec_dim(cg, v->getType())) {
+            for (unsigned i = 0; i < vdim; i++) {
+                comps.push_back(vec_extract(cg, v, i));
             }
         } else {
             add_error(cg, arg.line, "invalid argument to vec constructor");
@@ -179,15 +183,15 @@ static llvm::Value* emit_vec_ctor(CpuCodegen& cg, const Expr& e, unsigned dim) {
         return nullptr;
     }
 
-    llvm::Type* vec_ty = llvm::ArrayType::get(llvm::Type::getFloatTy(cg.ctx), dim);
+    llvm::Type* vec_ty = make_vec_type(cg, dim);
     llvm::Value* agg = llvm::PoisonValue::get(vec_ty);
     for (unsigned i = 0; i < dim; i++) {
-        agg = cg.builder.CreateInsertValue(agg, comps[i], {i});
+        agg = vec_insert(cg, agg, comps[i], i);
     }
     return agg;
 }
 
-static llvm::Value* emit_window_call(CpuCodegen& cg, const Expr& e) {
+static llvm::Value* emit_window_call(Codegen& cg, const Expr& e) {
     if (e.args.size() != 3) {
         add_error(cg, e.line, "window() expects 3 arguments");
         return nullptr;
@@ -208,7 +212,7 @@ static llvm::Value* emit_window_call(CpuCodegen& cg, const Expr& e) {
         cg.rt_window, {w, h, unpack_string_ptr(cg, title), unpack_string_len(cg, title)});
 }
 
-static llvm::Value* emit_clear_call(CpuCodegen& cg, const Expr& e) {
+static llvm::Value* emit_clear_call(Codegen& cg, const Expr& e) {
     if (e.args.size() != 1) {
         add_error(cg, e.line, "clear() expects 1 vec4 argument");
         return nullptr;
@@ -222,7 +226,7 @@ static llvm::Value* emit_clear_call(CpuCodegen& cg, const Expr& e) {
     return cg.builder.CreateCall(cg.rt_clear, {r, g, b, a});
 }
 
-static llvm::Value* emit_print_call(CpuCodegen& cg, const Expr& e) {
+static llvm::Value* emit_print_call(Codegen& cg, const Expr& e) {
     if (e.args.size() != 1) {
         add_error(cg, e.line, "print() expects 1 argument");
         return nullptr;
@@ -271,10 +275,22 @@ static llvm::Value* emit_print_call(CpuCodegen& cg, const Expr& e) {
     return nullptr;
 }
 
-bool try_emit_builtin_call(CpuCodegen& cg, const Expr& e, llvm::Value*& out) {
+bool try_emit_builtin_call(Codegen& cg, const Expr& e, llvm::Value*& out) {
     if (e.text == TYPE_VEC2)             { out = emit_vec_ctor(cg, e, 2); return true; }
     if (e.text == TYPE_VEC3)             { out = emit_vec_ctor(cg, e, 3); return true; }
     if (e.text == TYPE_VEC4)             { out = emit_vec_ctor(cg, e, 4); return true; }
+    if (e.text == WINDOW_FUNC_NAME_CODE || e.text == CLEAR_FUNC_NAME_CODE) {
+        if (is_gpu(cg) || cg.no_gfx) {
+            add_error(cg, e.line, "'" + e.text + "()' is not available in this mode");
+            out = nullptr;
+            return true;
+        }
+    }
+    if (e.text == PRINT_FUNC_NAME_CODE && is_gpu(cg)) {
+        add_error(cg, e.line, "'print()' is not supported in GPU shaders");
+        out = nullptr;
+        return true;
+    }
     if (e.text == WINDOW_FUNC_NAME_CODE) { out = emit_window_call(cg, e); return true; }
     if (e.text == CLEAR_FUNC_NAME_CODE)  { out = emit_clear_call(cg, e);  return true; }
     if (e.text == PRINT_FUNC_NAME_CODE)  { out = emit_print_call(cg, e);  return true; }
@@ -283,7 +299,11 @@ bool try_emit_builtin_call(CpuCodegen& cg, const Expr& e, llvm::Value*& out) {
 
 // --- Buffer<T>, Arena, frame, and Pool<T> ---
 
-static llvm::Value* emit_buffer_from(CpuCodegen& cg, const Expr& e) {
+static llvm::Value* emit_buffer_from(Codegen& cg, const Expr& e) {
+    if (cg.no_gfx) {
+        add_error(cg, e.line, "Buffer<T>::from() is not available with --no-gfx");
+        return nullptr;
+    }
     if (e.type.params.size() != 1 || e.args.size() != 1) {
         add_error(cg, e.line, "Buffer<T>::from() expects a single array");
         return nullptr;
@@ -335,7 +355,7 @@ static llvm::Value* emit_buffer_from(CpuCodegen& cg, const Expr& e) {
     return nullptr;
 }
 
-static llvm::Value* emit_arena_alloc_array(CpuCodegen& cg, llvm::Value* arena_ptr, const Expr& e) {
+static llvm::Value* emit_arena_alloc_array(Codegen& cg, llvm::Value* arena_ptr, const Expr& e) {
     if (e.type_args.size() != 1) {
         add_error(cg, e.line, "alloc expects a single type argument: arena::alloc<T>(count)");
         return nullptr;
@@ -380,7 +400,7 @@ static llvm::Value* emit_arena_alloc_array(CpuCodegen& cg, llvm::Value* arena_pt
     return arr;
 }
 
-static llvm::Value* emit_arena_alloc_one(CpuCodegen& cg, llvm::Value* arena_ptr, const Expr& e) {
+static llvm::Value* emit_arena_alloc_one(Codegen& cg, llvm::Value* arena_ptr, const Expr& e) {
     if (e.type_args.size() != 1) {
         add_error(cg, e.line, "alloc_one expects a single type argument: arena::alloc_one<T>()");
         return nullptr;
@@ -409,7 +429,7 @@ static llvm::Value* emit_arena_alloc_one(CpuCodegen& cg, llvm::Value* arena_ptr,
     return pack_ref(cg, get_ref_type_for(cg, elem_ty), raw_ptr);
 }
 
-static llvm::Value* emit_arena_new(CpuCodegen& cg, const Expr& e) {
+static llvm::Value* emit_arena_new(Codegen& cg, const Expr& e) {
     if (e.args.size() > 1) {
         add_error(cg, e.line, "Arena::new() expects 0 or 1 (initial_bytes) argument");
         return nullptr;
@@ -432,7 +452,7 @@ static llvm::Value* emit_arena_new(CpuCodegen& cg, const Expr& e) {
     return pack_arena(cg, raw_ptr);
 }
 
-static llvm::Value* emit_arena_copy_array(CpuCodegen& cg, llvm::Value* arena_ptr, const Expr& e) {
+static llvm::Value* emit_arena_copy_array(Codegen& cg, llvm::Value* arena_ptr, const Expr& e) {
     if (e.args.size() != 1) {
         add_error(cg, e.line, "copy expects 1 array argument: arena::copy<T>(arr)");
         return nullptr;
@@ -514,7 +534,7 @@ static llvm::Value* emit_arena_copy_array(CpuCodegen& cg, llvm::Value* arena_ptr
     return cg.builder.CreateInsertValue(arr, safe_count, {1}, "arr.copy");
 }
 
-static llvm::Value* emit_arena_instance_call(CpuCodegen& cg, const VarSlot* slot, const Expr& e) {
+static llvm::Value* emit_arena_instance_call(Codegen& cg, const VarSlot* slot, const Expr& e) {
     llvm::Value* arena_val = cg.builder.CreateLoad(slot->type, slot->ptr, e.type.name);
     llvm::Value* arena_ptr = unpack_arena(cg, arena_val);
 
@@ -542,7 +562,7 @@ static llvm::Value* emit_arena_instance_call(CpuCodegen& cg, const VarSlot* slot
     return nullptr;
 }
 
-static llvm::Value* emit_frame_call(CpuCodegen& cg, const Expr& e) {
+static llvm::Value* emit_frame_call(Codegen& cg, const Expr& e) {
     if (e.text == METHOD_ALLOC) {
         llvm::Value* arena_ptr = cg.builder.CreateCall(cg.rt_frame_arena, {}, "frame.arena");
         return emit_arena_alloc_array(cg, arena_ptr, e);
@@ -566,7 +586,7 @@ static llvm::Value* emit_frame_call(CpuCodegen& cg, const Expr& e) {
     return nullptr;
 }
 
-static llvm::Value* emit_pool_new(CpuCodegen& cg, const Expr& e) {
+static llvm::Value* emit_pool_new(Codegen& cg, const Expr& e) {
     llvm::Type* lowered = get_pool_type(cg, e.type, e.line);
     if (!lowered) return nullptr;
     auto* pool_ty = llvm::cast<llvm::StructType>(lowered);
@@ -616,7 +636,7 @@ static llvm::Value* emit_pool_new(CpuCodegen& cg, const Expr& e) {
     return pack_pool(cg, pool_ty, raw_ptr);
 }
 
-static llvm::Value* emit_pool_handle_arg(CpuCodegen& cg, llvm::Type* elem_ty,
+static llvm::Value* emit_pool_handle_arg(Codegen& cg, llvm::Type* elem_ty,
                                          const Expr& arg_expr, const std::string& method) {
     llvm::StructType* handle_ty = get_handle_type_for(cg, elem_ty);
     llvm::Value* h = emit_expr(cg, arg_expr);
@@ -629,7 +649,7 @@ static llvm::Value* emit_pool_handle_arg(CpuCodegen& cg, llvm::Type* elem_ty,
     return h;
 }
 
-static llvm::Value* emit_pool_instance_call(CpuCodegen& cg, const VarSlot* slot,
+static llvm::Value* emit_pool_instance_call(Codegen& cg, const VarSlot* slot,
                                             llvm::Type* elem_ty, const Expr& e) {
     llvm::Value* pool_val = cg.builder.CreateLoad(slot->type, slot->ptr, e.type.name);
     llvm::Value* pool_ptr = unpack_pool(cg, pool_val);
@@ -740,7 +760,11 @@ static llvm::Value* emit_pool_instance_call(CpuCodegen& cg, const VarSlot* slot,
     return nullptr;
 }
 
-llvm::Value* emit_static_call(CpuCodegen& cg, const Expr& e) {
+llvm::Value* emit_static_call(Codegen& cg, const Expr& e) {
+    if (is_gpu(cg)) {
+        add_error(cg, e.line, "CPU runtime/module call '" + e.type.name + "::" + e.text + "' is not supported in GPU shaders");
+        return nullptr;
+    }
     if (e.type.kind == TypeKind::Buffer && e.text == METHOD_FROM) {
         return emit_buffer_from(cg, e);
     }

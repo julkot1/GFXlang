@@ -14,7 +14,7 @@ pipeline TrianglePipeline {
     }
 
     fn fragment() {
-        frag_col = vec4(col, 1.0);
+        frag_col = vec4(1.0, 0.0, 0.0,  1.0);
     }
 }
 
